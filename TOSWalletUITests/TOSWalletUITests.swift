@@ -401,6 +401,72 @@ final class TOSWalletUITests: XCTestCase {
         retainScreenshot(named: "Quantum home Send retains unconfirmed fee without broadcasting")
     }
 
+    func testIsolatedV2FirstPaymentToCLIAccount() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-once",
+              env["TOS_UI_RPC_URL"] == "http://127.0.0.1:18092",
+              env["TOS_QUANTUM_GLOBAL_ID"] == "42",
+              env["TOS_QUANTUM_ROOT_HASH"] == "737fd9a52d69f81250a1845edbb9a962faaa7559ef512366487ddb87fcb79c09",
+              env["TOS_QUANTUM_FILE_HASH"] == "d2556bf39a639cee864c1a20ec3689f9e0e1838758400ef7b347711fa7fa7835" else {
+            throw XCTSkip("Requires the reserved isolated V2 first-deployment payment")
+        }
+        let sender = "0:ceaa897adfa9658c29c8bd3e9d08dc9edde78a8d1bc74a72c3440a4c34f73627"
+        let recipient = "0:fed6dfea7b0dc9891ce32bdb1abc4cdf2e8a6054a1bd81f1b8623f6d03ebc7ce"
+        let phrase = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
+        openVersionedAccountRecovery(phrase, suite: "ML-DSA-87 (V2)")
+        confirmQuantumRestoreAccount(expectedAddress: sender)
+        completeImportedWalletToHome()
+
+        let coin = app.collectionViews["wallet.balance.list"].cells.containing(.staticText, identifier: "TOS").firstMatch
+        XCTAssertTrue(coin.waitForExistence(timeout: 20))
+        coin.tap()
+        let payment = app.buttons["quantum.history.payment"]
+        XCTAssertTrue(payment.waitForExistence(timeout: 20))
+        payment.tap()
+
+        func tapAction(_ id: String) {
+            let button = app.buttons["quantum.payment." + id]
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 90), .completed, app.staticTexts["quantum.payment.status"].label)
+            for _ in 0..<6 where !button.isHittable { app.scrollViews["quantum.payment.form"].swipeUp() }
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+        }
+        let address = app.textFields["quantum.payment.recipient"]
+        XCTAssertTrue(address.waitForExistence(timeout: 15))
+        address.tap()
+        address.typeText(recipient)
+        let amount = app.textFields["quantum.payment.amount"]
+        amount.tap()
+        amount.typeText("1")
+        tapAction("review")
+        let details = app.staticTexts["quantum.payment.details"]
+        let firstDeployment = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Wallet deployment: Required"), object: details)
+        XCTAssertEqual(XCTWaiter.wait(for: [firstDeployment], timeout: 90), .completed)
+        XCTAssertTrue(details.label.components(separatedBy: .newlines).contains("Amount: 1 TOS"))
+        XCTAssertTrue(details.label.contains(recipient))
+        XCTAssertTrue(details.label.contains("Return on rejection: No"))
+        tapAction("sign")
+        XCTAssertTrue(app.staticTexts["Enter passcode"].waitForExistence(timeout: 10))
+        enterPasscode("1234")
+        let fee = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Estimated total debit:"), object: details)
+        XCTAssertEqual(XCTWaiter.wait(for: [fee], timeout: 90), .completed)
+        retainScreenshot(named: "Isolated V2 signed fee review")
+        tapAction("send")
+        let status = app.staticTexts["quantum.payment.status"]
+        for _ in 0..<8 {
+            tapAction("verify")
+            let included = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", "Verified: this wallet sent"), object: status)
+            if XCTWaiter.wait(for: [included], timeout: 8) == .completed { break }
+        }
+        XCTAssertTrue(status.label.hasPrefix("Verified: this wallet sent"), status.label)
+        XCTAssertTrue(details.label.contains("Transaction:"))
+        let receipt = XCTAttachment(string: details.label)
+        receipt.name = "Isolated V2 authenticated payment receipt"
+        receipt.lifetime = .keepAlways
+        add(receipt)
+    }
+
     private func quantumAppPaymentJourney(restoredIdentity: String? = nil,
         recipient: String = "0:8cd34918c9b179b3f22da35bf741c9713f2b19642871e03f777280db2594bbd0",
         alreadyDeployed: Bool = false) throws {
