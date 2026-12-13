@@ -242,7 +242,8 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
         let now = try XCTUnwrap(Int64(String(decoding: data("clock.txt"), as: UTF8.self)))
         let birth = try JSONDecoder().decode([String: String].self, from: data("birth.json"))
         let address = try Address.parse(XCTUnwrap(birth["address"]))
-        let state = try TOSRPCOrdinaryBOC.decode(Data(hex: XCTUnwrap(birth["state_init_boc"])).base64EncodedString())
+        let stateBytes = try XCTUnwrap(Data(hex: XCTUnwrap(birth["state_init_boc"])))
+        let state = try TOSRPCOrdinaryBOC.decode(stateBytes.base64EncodedString())
         let identity = try TOSQuantumSelfPayIdentity(cell: Builder().store(uint: 0x51534931, bits: 32)
             .store(data: address.hash).store(ref: state).endCell())
         let anchor = try JSONSerialization.jsonObject(with: data("anchor.json")) as? [String: Any]
