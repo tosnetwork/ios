@@ -270,6 +270,11 @@ public struct TOSQuantumPreparedControl {
         request = try TOSQuantumSelfPayRequest(wallet: observation.identity.address, state: state, role: .rescue,
             validUntil: expiresAt, action: wire, provenTime: time, primaryPolicy: policy)
         if deadline == nil {
+            switch action {
+            case .configureRequired, .lockPrimary:
+                try TOSQuantumSelfPayGas.requirePayment(observation, role: .rescue, now: now)
+            case .migrate: break
+            }
             try TOSQuantumSelfPayFeeReserve.check(observation, request: request, deployment: false, intent: nil, deadline: expiresAt)
         }
         expectedDataHash = successor.cell.hash()
