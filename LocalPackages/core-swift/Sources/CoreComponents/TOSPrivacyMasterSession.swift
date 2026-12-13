@@ -8,10 +8,12 @@ public final class TOSPrivacyMasterSession {
         public let globalID: Int32
         public let namespace: Data
         public let birthHash: Data
+        public let suite: TOSQuantumPrimarySuite
         public let birthPrimaryKey: Data
-        public init(globalID: Int32, namespace: Data, birthHash: Data, birthPrimaryKey: Data) throws {
+        public init(globalID: Int32, namespace: Data, birthHash: Data, birthPrimaryKey: Data, suite: TOSQuantumPrimarySuite = .mlDSA44) throws {
             guard namespace.count == 32, birthHash.count == 32,
-                  birthPrimaryKey.count == TOSQuantumRole.primary.publicKeySize else { throw Failure.binding }
+                  birthPrimaryKey.count == suite.publicKeySize else { throw Failure.binding }
+            self.suite = suite
             self.globalID = globalID; self.namespace = namespace
             self.birthHash = birthHash; self.birthPrimaryKey = birthPrimaryKey
         }
@@ -36,10 +38,10 @@ public final class TOSPrivacyMasterSession {
         guard !Thread.isMainThread else { throw TOSPrivacyNative.Failure.requiresWorker }
         guard master.count == 32 else { throw Failure.materialUnavailable }
         var copy = master
-        var primary = try TOSQuantumKdf.deriveAndWipe(material: .primary, master: &copy,
+        var primary = try TOSQuantumKdf.deriveAndWipe(material: .primary(binding.suite), master: &copy,
             network: binding.namespace, globalID: binding.globalID, account: 0, generation: 0)
         defer { copy.resetBytes(in: 0..<copy.count); primary.resetBytes(in: 0..<primary.count) }
-        guard try TOSQuantumSigner.publicKey(role: .primary, seed: primary) == binding.birthPrimaryKey else {
+        guard try TOSQuantumSigner.publicKey(primary: binding.suite, seed: primary) == binding.birthPrimaryKey else {
             throw Failure.materialUnavailable
         }
         return TOSPrivacyMasterSession(master: master, binding: binding)

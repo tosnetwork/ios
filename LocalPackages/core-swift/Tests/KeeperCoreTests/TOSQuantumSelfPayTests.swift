@@ -4,6 +4,90 @@ import CoreComponents
 @testable import KeeperCore
 
 final class TOSQuantumSelfPayTests: XCTestCase {
+    func testRestoreMatchesTosctlStateInitAndExecuteHashForEverySuite() throws {
+        struct Row: Decodable {
+            let suite: Int32, version: UInt8
+            let primary, rescue, authority, address, code_hash, state_init_boc, request_hash: String
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "tos-self-pay-restore", withExtension: "json"))
+        let rows = try JSONDecoder().decode([Row].self, from: Data(contentsOf: url))
+        XCTAssertEqual(Set(rows.map(\.suite)), Set(TOSQuantumPrimarySuite.allCases.map(\.rawValue)))
+        let words = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
+            .split(separator: " ").map(String.init)
+        let namespace = Data(repeating: 0x42, count: 32)
+        var password = Data()
+        var master = try TOSQuantumMnemonic.masterAndWipePassword(words: words, password: &password)
+        defer { master.resetBytes(in: 0..<master.count) }
+        for row in rows {
+            let suite = try XCTUnwrap(TOSQuantumPrimarySuite(rawValue: row.suite))
+            XCTAssertEqual(suite.contractVersion, row.version)
+            var primaryMaster = master, rescueMaster = master
+            var primarySeed = try TOSQuantumKdf.deriveAndWipe(material: .primary(suite), master: &primaryMaster,
+                network: namespace, globalID: 42, account: 0, generation: 0)
+            var rescueSeed = try TOSQuantumKdf.deriveAndWipe(material: .rescue, master: &rescueMaster,
+                network: namespace, globalID: 42, account: 0, generation: 0)
+            defer {
+                primarySeed.resetBytes(in: 0..<primarySeed.count)
+                rescueSeed.resetBytes(in: 0..<rescueSeed.count)
+            }
+            let primary = try TOSQuantumSigner.publicKey(primary: suite, seed: primarySeed)
+            let rescue = try TOSQuantumSigner.publicKey(role: .rescue, seed: rescueSeed)
+            XCTAssertEqual(primary, Data(hex: row.primary))
+            XCTAssertEqual(rescue, Data(hex: row.rescue))
+            let authority = try TOSQuantumSelfPayAuthority(globalID: 42, namespace: namespace,
+                primaryKey: primary, rescueKey: rescue, suite: suite)
+            let wallet = try TOSQuantumSelfPayWallet(authority: authority)
+            XCTAssertEqual(authority.hash, Data(hex: row.authority))
+            XCTAssertEqual(wallet.code.hash(), Data(hex: row.code_hash))
+            XCTAssertEqual(wallet.address, try Address.parse(row.address))
+            let roots = try Cell.fromBoc(src: XCTUnwrap(Data(hex: row.state_init_boc)))
+            XCTAssertEqual(roots.count, 1)
+            XCTAssertEqual(roots.first?.hash(), wallet.stateInit.hash())
+            let request = try TOSQuantumSelfPayRequest(wallet: wallet.address,
+                state: TOSQuantumSelfPayState(authority: authority), role: .primary, validUntil: 1_900_000_000,
+                action: .execute(Builder().endCell()), provenTime: 1_899_999_900,
+                primaryPolicy: policy(["namespace": String(repeating: "42", count: 32)]))
+            XCTAssertEqual(request.digest, Data(hex: row.request_hash))
+        }
+    }
+
+    func testV17ProfilesBindTosctlKeysSignaturesCodeAndRequestDomains() throws {
+        struct Fixture: Decodable {
+            struct Row: Decodable { let role: Int32, purpose: Int32, seed: String, public_key: Data, signature: Data }
+            let digest: String, cases: [Row]
+        }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "tos-self-pay-v17-signatures", withExtension: "json"))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        let digest = try XCTUnwrap(Data(hex: fixture.digest))
+        let cp48 = try vector()
+        for suite in TOSQuantumPrimarySuite.allCases {
+            let primary = try XCTUnwrap(fixture.cases.first { $0.role == suite.rawValue })
+            let rescue = try XCTUnwrap(fixture.cases.first { $0.role == 2 })
+            XCTAssertEqual(try TOSQuantumSigner.publicKey(primary: suite, seed: XCTUnwrap(Data(hex: primary.seed))), primary.public_key)
+            XCTAssertTrue(TOSQuantumSigner.verify(primary: suite, publicKey: primary.public_key,
+                                                  digest: digest, signature: primary.signature))
+            let authority = try TOSQuantumSelfPayAuthority(globalID: 42, namespace: bytes(cp48, "namespace"),
+                primaryKey: primary.public_key, rescueKey: rescue.public_key, suite: suite)
+            let wallet = try TOSQuantumSelfPayWallet(authority: authority)
+            let identity = try TOSQuantumSelfPayIdentity(wallet: wallet)
+            let decoded = try TOSQuantumSelfPayIdentity(boc: identity.toBOC())
+            XCTAssertEqual(decoded.wallet.initialAuthority.suite, suite)
+            XCTAssertEqual(decoded.address, wallet.address)
+            let state = try wallet.readState(account: wallet.address, code: wallet.code, data: wallet.initialData)
+            let req = try TOSQuantumSelfPayRequest(wallet: wallet.address, state: state, role: .primary,
+                validUntil: 200, action: .execute(Builder().endCell()), provenTime: 100, primaryPolicy: policy(cp48))
+            XCTAssertEqual(try req.request.beginParse().loadUint(bits: 32), 0x51535030 + UInt64(suite.contractVersion))
+            let signature = try TOSQuantumSigner.sign(primary: suite, seed: XCTUnwrap(Data(hex: primary.seed)),
+                expectedPublicKey: primary.public_key, digest: req.digest)
+            XCTAssertNoThrow(try req.submission(signature: signature))
+            for wrong in TOSQuantumPrimarySuite.allCases where wrong != suite {
+                XCTAssertThrowsError(try TOSQuantumSelfPayState.parse(state.cell, suite: wrong))
+                XCTAssertFalse(TOSQuantumSigner.verify(primary: wrong, publicKey: primary.public_key,
+                                                       digest: digest, signature: primary.signature))
+            }
+        }
+    }
+
     private func vector() throws -> [String: Any] {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "tos-quantum-self-pay", withExtension: "json"))
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])

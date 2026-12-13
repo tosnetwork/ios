@@ -6,6 +6,7 @@ import CoreComponents
 /// provisioned locally by the proof session; a JSON-RPC response cannot mint this capability.
 /// This does not attest to deployment, gas admission, or custody of either key.
 public struct TOSQuantumSelfPayNetwork {
+    public let protocolVersion: UInt32
     public let globalID: Int32
     public let namespace: Data
     private let proof: TOSQuantumProofBridge.BoundRead
@@ -26,9 +27,11 @@ public struct TOSQuantumSelfPayNetwork {
         let version = try TOSRPCOrdinaryBOC.decode(proof.provenConfigParam(8).base64EncodedString())
         let identity = try TOSRPCOrdinaryBOC.decode(proof.provenConfigParam(19).base64EncodedString())
         let policy = try TOSRPCOrdinaryBOC.decode(proof.provenConfigParam(48).base64EncodedString())
-        let namespace = try Self.validate(version: version, identity: identity, policy: policy,
-                                          expectedGlobalID: expectedGlobalID,
-                                          now: Self.policyTime(proof: proof, now: now))
+        let namespace = try Self.validateRecovery(version: version, identity: identity, policy: policy,
+                                                   expectedGlobalID: expectedGlobalID)
+        let versionSlice = try version.beginParse()
+        try versionSlice.skip(8)
+        self.protocolVersion = UInt32(try versionSlice.loadUint(bits: 32))
         self.globalID = expectedGlobalID
         self.namespace = namespace
         self.proof = proof
@@ -84,24 +87,28 @@ public struct TOSQuantumSelfPayNetwork {
         return max(UInt32(now), try proof.masterchainTime())
     }
 
-    public func requireFresh(now: Int64) throws {
+    public func requireFresh(now: Int64, suite: TOSQuantumPrimarySuite = .mlDSA44) throws {
         try proof.requireLive(now: now, maximumAge: maximumAge)
+        if suite != .mlDSA44 {
+            guard protocolVersion >= 17 else { throw TOSQuantumNetworkAdmissionError.version }
+            return
+        }
         try TOSQuantumRetirementPolicy.requirePrimary(policy, network: namespace,
                                                       now: Self.policyTime(proof: proof, now: now))
     }
 
     /// An account read used with this network must name the identical anchor and block.
-    public func requireSameCheckpoint(_ account: TOSQuantumProofBridge.BoundRead, now: Int64) throws {
-        try requireFresh(now: now)
+    public func requireSameCheckpoint(_ account: TOSQuantumProofBridge.BoundRead, now: Int64, suite: TOSQuantumPrimarySuite = .mlDSA44) throws {
+        try requireFresh(now: now, suite: suite)
         try account.requireLive(now: now, maximumAge: maximumAge)
         try proof.requireSameCheckpoint(account)
     }
 
-    public func makeIdentity(primaryKey: Data, rescueKey: Data, walletID: UInt32 = 0,
+    public func makeIdentity(primaryKey: Data, rescueKey: Data, walletID: UInt32 = 0, suite: TOSQuantumPrimarySuite = .mlDSA44,
                              now: Int64) throws -> TOSQuantumSelfPayIdentity {
-        try requireFresh(now: now)
+        try requireFresh(now: now, suite: suite)
         let authority = try TOSQuantumSelfPayAuthority(globalID: globalID, namespace: namespace,
-                                                      primaryKey: primaryKey, rescueKey: rescueKey)
+                                                      primaryKey: primaryKey, rescueKey: rescueKey, suite: suite)
         return try TOSQuantumSelfPayIdentity(wallet: TOSQuantumSelfPayWallet(authority: authority, walletID: walletID))
     }
 }

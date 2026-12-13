@@ -54,7 +54,7 @@ public final class TOSQuantumPaymentQuote {
                   simulation: TOSQuantumProofBridge.LocalSimulation, now: Int64) throws {
         try payment.requireFresh(now: now)
         guard entry.identity == payment.identity, entry.profile == payment.profile,
-              entry.requestHash == payment.request.digest, entry.role == .primary,
+              entry.requestHash == payment.request.digest, entry.role == payment.request.role,
               entry.paymentIntent == payment.intent, entry.deploy == payment.requiresDeployment,
               [.signed, .submitting, .unknown].contains(entry.phase), let message = entry.signedBOC else { throw Error.binding }
         try simulation.requireBinding(anchor: payment.profile.anchor(), request: payment.simulationRequest(),
@@ -104,7 +104,7 @@ public final class TOSQuantumPaymentQuote {
     internal func requireSameEntry(_ entry: TOSQuantumOutbox.Entry) throws {
         guard entry.id == operationID, entry.identity == payment.identity, entry.profile == payment.profile,
               entry.requestHash == payment.request.digest, entry.paymentIntent == intent,
-              entry.deploy == payment.requiresDeployment, entry.role == .primary,
+              entry.deploy == payment.requiresDeployment, entry.role == payment.request.role,
               [.signed, .submitting, .unknown].contains(entry.phase), entry.signedBOC == message else { throw Error.binding }
     }
 

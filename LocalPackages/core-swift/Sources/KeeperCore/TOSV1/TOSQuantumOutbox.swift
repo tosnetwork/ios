@@ -15,6 +15,17 @@ public final class TOSQuantumOutbox {
         public let identity: TOSQuantumSelfPayIdentity
         public let profile: TOSQuantumNetworkProfile
         public let role: TOSQuantumRole
+        var suite: TOSQuantumPrimarySuite { identity.wallet.initialAuthority.suite }
+        var publicKeySize: Int { role == .primary ? suite.publicKeySize : role.publicKeySize }
+        var signatureSize: Int { role == .primary ? suite.signatureSize : role.signatureSize }
+        var signingPurpose: TOSQuantumPurpose {
+            guard role == .rescue else { return .selfPay }
+            switch suite {
+            case .mlDSA44: return .selfPay
+            case .mlDSA65: return .selfPayV3Rescue
+            case .mlDSA87: return .selfPayV2Rescue
+            }
+        }
         public let requestBOC: Data
         public let requestHash: Data
         public let signingPublicKey: Data
@@ -369,7 +380,7 @@ public final class TOSQuantumOutbox {
             guard typed.birth == stored.identity.birth, typed.snapshot.hash == state.authority.hash else { throw Error.invalidRecord }
             try observation.requireFresh(now: now())
             result = try session.encryptedExport(current: current, primary: state.authority.primaryKey,
-                rescue: state.authority.rescueKey, selected: selection, password: password)
+                rescue: state.authority.rescueKey, selected: selection, password: password, suite: state.authority.suite)
             try observation.requireFresh(now: now())
             return result
         } catch {
@@ -410,7 +421,8 @@ public final class TOSQuantumOutbox {
                            now: () -> Int64) throws -> BackupImportCheckpoint {
         try storeBackupImport(encrypted: encrypted, password: password, profile: profile,
             expectedNamespace: expectedNamespace, observation: observation, now: now) { session, id, birth, primary, rescue in
-            try session.persistProtectedMaterial(id: id, birthHash: birth, primary: primary, rescue: rescue)
+            try session.persistProtectedMaterial(id: id, birthHash: birth, primary: primary, rescue: rescue,
+                suite: observation.identity.wallet.initialAuthority.suite)
         }
     }
 
@@ -449,7 +461,8 @@ public final class TOSQuantumOutbox {
                         request: TOSQuantumSelfPayRequest, deploy: Bool,
                         paymentIntent: TOSQuantumPaymentIntent? = nil) throws -> Entry {
         try identity.requireNetwork(globalID: request.globalID, namespace: request.namespace)
-        guard request.wallet == identity.address, profile.globalID == request.globalID else { throw Error.invalidRecord }
+        guard request.wallet == identity.address, request.suite == identity.wallet.initialAuthority.suite,
+              profile.globalID == request.globalID else { throw Error.invalidRecord }
         try paymentIntent?.requireBound(request: request.request, role: request.role)
         let boc = try request.request.toBoc()
         guard boc.count <= Self.maximumMessageBytes else { throw Error.capacity }
@@ -467,7 +480,7 @@ public final class TOSQuantumOutbox {
             // Budget without relying on placeholder cell sharing or JSON slash
             // escaping. The actual signature can share fewer cells than zeros.
             var largest = entry
-            let placeholder = Data(count: entry.role.signatureSize)
+            let placeholder = Data(count: entry.signatureSize)
             largest.phase = .submitting
             largest.signature = placeholder
             _ = try message(entry, signature: placeholder) // same envelope depth/preflight as the real signature
@@ -513,7 +526,7 @@ public final class TOSQuantumOutbox {
                              walletID: UUID, context: TOSQuantumSeedKeychain.Context) throws {
         try signReserved(entry) { stored in
             try custody.sign(id: walletID, role: stored.role, context: context,
-                expectedPublicKey: stored.signingPublicKey, purpose: .selfPay, digest: stored.requestHash)
+                expectedPublicKey: stored.signingPublicKey, purpose: stored.signingPurpose, digest: stored.requestHash)
         }
     }
 
@@ -533,7 +546,7 @@ public final class TOSQuantumOutbox {
         }
     }
     private func installSignature(_ current: inout Entry, signature: Data) throws {
-        guard TOSQuantumSigner.verify(role: current.role, purpose: .selfPay,
+        guard TOSQuantumSigner.verify(role: current.role, suite: current.suite, purpose: current.signingPurpose,
                 publicKey: current.signingPublicKey, digest: current.requestHash, signature: signature) else {
                 throw Error.invalidRecord
         }
@@ -625,7 +638,8 @@ public final class TOSQuantumOutbox {
             bytes += 2 + (cell.bits.length + 7) / 8 + 4 * cell.refs.count + 8
             pending.append(contentsOf: cell.refs)
         }
-        let signatureCells = (role.signatureSize + 126) / 127
+        let signatureSize = role == .primary ? identity.wallet.initialAuthority.suite.signatureSize : role.signatureSize
+        let signatureCells = (signatureSize + 126) / 127
         guard seen.count + signatureCells + 2 <= 16384 else { throw Error.capacity }
         return bytes + signatureCells * (2 + 127 + 4 + 8)
     }
@@ -647,15 +661,15 @@ public final class TOSQuantumOutbox {
         let entry = try JSONDecoder().decode(Entry.self, from: data)
         guard entry.version == 1, entry.identity == identity, entry.profile.globalID == identity.wallet.initialAuthority.globalID,
               !entry.requestBOC.isEmpty, entry.requestBOC.count <= Self.maximumMessageBytes,
-              entry.requestHash.count == 32, entry.signingPublicKey.count == entry.role.publicKeySize else { throw Error.invalidRecord }
+              entry.requestHash.count == 32, entry.signingPublicKey.count == entry.publicKeySize else { throw Error.invalidRecord }
         do { _ = try TOSQuantumStoredRequest(entry: entry) }
         catch { throw Error.invalidRecord }
         switch entry.phase {
         case .reserved, .signing:
             guard entry.signature == nil, entry.signedBOC == nil, entry.feeApproval == nil else { throw Error.invalidRecord }
         case .signed, .submitting, .unknown:
-            guard let signature = entry.signature, signature.count == entry.role.signatureSize,
-                  TOSQuantumSigner.verify(role: entry.role, purpose: .selfPay, publicKey: entry.signingPublicKey,
+            guard let signature = entry.signature, signature.count == entry.signatureSize,
+                  TOSQuantumSigner.verify(role: entry.role, suite: entry.suite, purpose: entry.signingPurpose, publicKey: entry.signingPublicKey,
                       digest: entry.requestHash, signature: signature),
                   let boc = entry.signedBOC, boc.count <= Self.maximumMessageBytes,
                   try TOSRPCOrdinaryBOC.decode(boc.base64EncodedString()).hash() == external(entry, signature: signature).hash()

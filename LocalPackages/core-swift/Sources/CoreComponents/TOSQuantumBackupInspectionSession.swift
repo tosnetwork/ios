@@ -49,7 +49,7 @@ public final class TOSQuantumBackupInspectionSession {
     /// The service must strictly decode the supplied current authority and verify a fresh observation.
     /// Retains original birth/provenance; never adds an undeclared role or returns plaintext.
     public func encryptedExport(current: TOSQuantumBackupIdentityFields, primary: Data, rescue: Data,
-                                selected: [TOSQuantumRole], password: String) throws -> Data {
+                                selected: [TOSQuantumRole], password: String, suite: TOSQuantumPrimarySuite = .mlDSA44) throws -> Data {
         lock.lock(); defer { lock.unlock() }
         guard let payload, (1...2).contains(selected.count),
               Set(selected.map(\.rawValue)).count == selected.count,
@@ -64,18 +64,18 @@ public final class TOSQuantumBackupInspectionSession {
         defer { plaintext.resetBytes(in: 0..<plaintext.count) }
         let bound = try TOSQuantumBackupPayload.parseUnverified(plaintext)
         defer { bound.wipe() }
-        try bound.validateSnapshotKeys(primary: primary, rescue: rescue)
-        try bound.validateProvenance()
+        try bound.validateSnapshotKeys(primary: primary, rescue: rescue, suite: suite)
+        try bound.validateProvenance(suite: suite)
         return try TOSQuantumBackupCipher.encrypt(plaintext, password: password)
     }
 
     /// Keys must come from the strictly decoded snapshot; does not authenticate current chain roles.
-    public func validateSecrets(primary: Data, rescue: Data) throws -> [Role] {
+    public func validateSecrets(primary: Data, rescue: Data, suite: TOSQuantumPrimarySuite = .mlDSA44) throws -> [Role] {
         lock.lock(); defer { lock.unlock() }
         secretsValidated = false
         guard let payload else { throw TOSPQError.invalidInput }
-        try payload.validateSnapshotKeys(primary: primary, rescue: rescue)
-        try payload.validateProvenance()
+        try payload.validateSnapshotKeys(primary: primary, rescue: rescue, suite: suite)
+        try payload.validateProvenance(suite: suite)
         secretsValidated = true
         return try payload.roles.map { entry in
             guard let role = TOSQuantumRole(rawValue: Int32(entry.role)) else { throw TOSPQError.invalidInput }
@@ -98,7 +98,7 @@ public final class TOSQuantumBackupInspectionSession {
         let roots = try Cell.fromBoc(src: payload.birthBOC)
         guard payload.globalID == binding.globalID, payload.namespace == binding.namespace,
               roots.count == 1, roots[0].hash() == binding.birthHash else { throw TOSPrivacyMasterSession.Failure.binding }
-        try payload.validateProvenance()
+        try payload.validateProvenance(suite: binding.suite)
         for role in payload.roles where role.sourceProfile == 2 || role.sourceProfile == 3 {
             var master = Data()
             defer { master.resetBytes(in: 0..<master.count) }
@@ -114,11 +114,11 @@ public final class TOSQuantumBackupInspectionSession {
         throw TOSPrivacyMasterSession.Failure.materialUnavailable
     }
     /// Low-level custody primitive. The wallet service must first persist isolation and verify fresh roles.
-    public func persistProtectedMaterial(id: UUID, birthHash: Data, primary: Data, rescue: Data) throws {
+    public func persistProtectedMaterial(id: UUID, birthHash: Data, primary: Data, rescue: Data, suite: TOSQuantumPrimarySuite = .mlDSA44) throws {
         lock.lock(); defer { lock.unlock() }
         guard let payload else { throw TOSPQError.invalidInput }
-        try payload.validateSnapshotKeys(primary: primary, rescue: rescue)
-        try payload.validateProvenance()
+        try payload.validateSnapshotKeys(primary: primary, rescue: rescue, suite: suite)
+        try payload.validateProvenance(suite: suite)
         var plaintext = try TOSQuantumBackupPayload.encodeUnverified(globalID: payload.globalID,
             root: payload.rootHash, file: payload.fileHash, namespace: payload.namespace,
             birth: payload.birthBOC, authority: payload.authorityBOC, roles: payload.roles)

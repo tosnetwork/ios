@@ -155,7 +155,7 @@ public struct TOSQuantumPaymentIntent: Codable, Equatable {
 /// A proof-bound unsigned payment, for the dedicated confirmation flow. The
 /// balance here is not spendable-after-fees and this type does not approve fees.
 public struct TOSQuantumPreparedPayment {
-    public enum Error: Swift.Error { case insufficientValue, insufficientTokenBalance, frozenAccount, expired }
+    public enum Error: Swift.Error { case insufficientValue, insufficientTokenBalance, frozenAccount, expired, unsupportedSimulator }
     public let intent: TOSQuantumPaymentIntent
     public let identity: TOSQuantumSelfPayIdentity
     public let profile: TOSQuantumNetworkProfile
@@ -217,6 +217,8 @@ public struct TOSQuantumPreparedPayment {
         let policy = try TOSRPCOrdinaryBOC.decode(observation.network.provenConfigParam(48).base64EncodedString())
         request = try TOSQuantumSelfPayRequest(wallet: observation.identity.address, state: state, role: role,
             validUntil: deadline, action: .execute(intent.actions()), provenTime: time, primaryPolicy: policy)
+        guard TOSQuantumProofBridge.supportsSelfPaySimulation(globalVersion: network.protocolVersion,
+            walletVersion: UInt32(state.authority.suite.contractVersion)) else { throw Error.unsupportedSimulator }
         self.observation = observation; self.network = network
         self.intent = intent; identity = observation.identity; profile = observation.profile
         observedBalance = observation.snapshot.balance; expiresAt = deadline

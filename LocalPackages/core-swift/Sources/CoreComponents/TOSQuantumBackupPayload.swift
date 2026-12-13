@@ -53,12 +53,12 @@ final class TOSQuantumBackupPayload {
 
     /// Binds every declared seed to the complete snapshot key, not just a file-supplied digest.
     /// Snapshot identity, provenance and fresh chain-role validation remain separate requirements.
-    func validateSnapshotKeys(primary: Data, rescue: Data) throws {
-        guard primary.count == TOSQuantumRole.primary.publicKeySize,
+    func validateSnapshotKeys(primary: Data, rescue: Data, suite: TOSQuantumPrimarySuite = .mlDSA44) throws {
+        guard primary.count == suite.publicKeySize,
               rescue.count == TOSQuantumRole.rescue.publicKeySize else { throw TOSPQError.invalidInput }
         for entry in roles {
             guard let role = TOSQuantumRole(rawValue: Int32(entry.role)) else { throw TOSPQError.invalidInput }
-            let derived = try TOSQuantumSigner.publicKey(role: role, seed: entry.seed)
+            let derived = try TOSQuantumSigner.publicKey(role: role, suite: suite, seed: entry.seed)
             let expected = role == .primary ? primary : rescue
             guard constantTimeEqual(derived, expected),
                   constantTimeEqual(Data(SHA256.hash(data: derived)), entry.publicKeyHash) else {
@@ -68,7 +68,7 @@ final class TOSQuantumBackupPayload {
     }
 
     /// Verifies only the declared source-to-seed mapping; this does not establish live authority.
-    func validateProvenance() throws {
+    func validateProvenance(suite: TOSQuantumPrimarySuite = .mlDSA44) throws {
         for entry in roles {
             if entry.sourceProfile == 1 { continue } // Seed-only makes no mnemonic/master claim.
             var master = Data()
@@ -87,7 +87,7 @@ final class TOSQuantumBackupPayload {
             }
             let material: TOSQuantumKdf.Material
             switch entry.role {
-            case 1: material = .primary
+            case 1: material = .primary(suite)
             case 2: material = .rescue
             default: throw TOSPQError.invalidInput
             }

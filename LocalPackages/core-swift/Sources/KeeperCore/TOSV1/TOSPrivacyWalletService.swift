@@ -30,7 +30,8 @@ public final class TOSPrivacyWalletService {
             get throws {
                 try TOSPrivacyMasterSession.Binding(globalID: profile.globalID,
                     namespace: identity.wallet.initialAuthority.namespace,
-                    birthHash: identity.cell.hash(), birthPrimaryKey: identity.wallet.initialAuthority.primaryKey)
+                    birthHash: identity.cell.hash(), birthPrimaryKey: identity.wallet.initialAuthority.primaryKey,
+                    suite: identity.wallet.initialAuthority.suite)
             }
         }
         func requireSame(_ other: Context) throws {
@@ -304,7 +305,7 @@ public final class TOSPrivacyWalletService {
                     let file = try TOSQuantumBackupFileIdentity(fields: session.identity, profile: context.profile,
                         expectedNamespace: context.identity.wallet.initialAuthority.namespace)
                     guard file.birth == context.identity else { throw Failure.binding }
-                    _ = try session.validateSecrets(primary: file.snapshot.primaryKey, rescue: file.snapshot.rescueKey)
+                    _ = try session.validateSecrets(primary: file.snapshot.primaryKey, rescue: file.snapshot.rescueKey, suite: file.snapshot.suite)
                     return try session.privacyMaster(binding: context.binding)
                 }
             case (nil, .appPasscode(let password)):

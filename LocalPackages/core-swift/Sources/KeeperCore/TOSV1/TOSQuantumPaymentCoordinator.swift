@@ -21,8 +21,8 @@ public final class TOSQuantumPaymentCoordinator {
             return { try relay.query($0, maximumBytes: $1, isCancelled: cancelled) }
         }, signer: { entry, id, context in
             try custody.signRegistered(id: id, role: entry.role, network: context.network, globalID: context.globalID,
-                expectedPublicKey: entry.signingPublicKey,
-                purpose: .selfPay, digest: entry.requestHash)
+                suite: entry.suite, expectedPublicKey: entry.signingPublicKey,
+                purpose: entry.signingPurpose, digest: entry.requestHash)
         }, broadcaster: { bytes, cancelled in
             let rpc = try TOSQuantumRPCTransport(endpoint: Self.endpoint())
             _ = try rpc.call(method: "sendBocReturnHash", params: ["boc": bytes.base64EncodedString()], isCancelled: cancelled)
@@ -142,7 +142,7 @@ public final class TOSQuantumPaymentCoordinator {
             let record = try TOSQuantumCreationRecord.load(id: payment.walletID, baseDirectory: baseDirectory)
             guard record.identity == payment.identity, record.profile == payment.profile else { throw Error.binding }
             let context = try TOSQuantumSeedKeychain.Context(network: payment.identity.wallet.initialAuthority.namespace,
-                globalID: payment.profile.globalID, account: record.account, generation: record.generation)
+                globalID: payment.profile.globalID, account: record.account, generation: record.generation, suite: payment.identity.wallet.initialAuthority.suite)
             let session = try TOSQuantumProofSession(walletID: payment.walletID,
                 locallyProvisionedAnchor: payment.profile.anchor(), baseDirectory: baseDirectory)
             let relay = try transport({ job.isCancelled() })

@@ -13,6 +13,7 @@ final class TOSQuantumPaymentViewController: UIViewController {
     private let attachment = UITextField()
     private let attachmentTitle = UILabel()
     private let bounceRow = UIStackView()
+    private let signingRole = UISegmentedControl(items: ["PRIMARY", "RESCUE"])
     private let wallet: Wallet
     private let authenticate: @MainActor () async -> Bool
     private let recipientResolver: RecipientResolver
@@ -92,6 +93,12 @@ final class TOSQuantumPaymentViewController: UIViewController {
             value.font = .preferredFont(forTextStyle: .body); value.adjustsFontForContentSizeCategory = true; return value
         }
         stack.addArrangedSubview(label("Keep your wallet recovery secrets safely backed up before funding or sending. Public account details cannot restore signing keys."))
+        if case .Quantum(let identity) = wallet.identity.kind, identity.wallet.initialAuthority.suite != .mlDSA44 {
+            stack.addArrangedSubview(label("Signing key"))
+            signingRole.selectedSegmentIndex = 0
+            signingRole.accessibilityIdentifier = "quantum.payment.role"
+            stack.addArrangedSubview(signingRole)
+        }
         for (field, text, id) in [(recipient, "Full recipient address", "recipient"), (amount, "Amount (TOS)", "amount")] {
             field.borderStyle = .roundedRect; field.placeholder = text; field.font = .preferredFont(forTextStyle: .body)
             field.adjustsFontForContentSizeCategory = true; field.autocorrectionType = .no; field.autocapitalizationType = .none
@@ -185,6 +192,8 @@ final class TOSQuantumPaymentViewController: UIViewController {
     private func render() {
         let editable = !busy && emptyJournal && prepared == nil && pending == nil && ended == nil
         let fieldsEditable = editable && depositIntent == nil
+        signingRole.isEnabled = editable
+        if let pending { signingRole.selectedSegmentIndex = pending.role == .rescue ? 1 : 0 }
         recipient.isEnabled = fieldsEditable; amount.isEnabled = fieldsEditable; attachment.isEnabled = fieldsEditable
         attachment.isHidden = tokenItem == nil; attachmentTitle.isHidden = tokenItem == nil
         bounceRow.isHidden = tokenItem != nil
@@ -357,7 +366,14 @@ final class TOSQuantumPaymentViewController: UIViewController {
     private func prepareIntent(_ intent: TOSQuantumPaymentIntent) async throws {
         let value: TOSQuantumPreparedPayment
         do {
-            value = try await preparation.prepare(wallet: wallet, intent: intent)
+            let role: TOSQuantumRole = signingRole.selectedSegmentIndex == 1 ? .rescue : .primary
+            value = try await preparation.prepare(wallet: wallet, intent: intent, role: role)
+        } catch TOSQuantumPreparedPayment.Error.unsupportedSimulator {
+            status.text = "The installed proof SDK cannot estimate this wallet’s fee on the current protocol version."
+            return
+        } catch let error as TOSQuantumNetworkAdmissionError {
+            status.text = error.localizedDescription
+            return
         } catch TOSQuantumPreparedPayment.Error.insufficientValue {
             // Preparation is read-only: no signature or journal reservation
             // exists yet, so the user can safely correct the amount.
