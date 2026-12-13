@@ -167,13 +167,13 @@ final class QuantumRecoveryControlsViewController: UIViewController {
             let keys = useOriginal ? identity.wallet.initialAuthority : current
             let next = try TOSQuantumSelfPayAuthority(globalID: current.globalID, namespace: current.namespace,
                 primaryKey: keys.primaryKey, rescueKey: keys.rescueKey, policy: policy, suite: current.suite)
+            let result = try await coordinator.prepareControl(wallet: wallet, action: .migrate(next))
+            try Task.checkCancellation()
+            guard result.currentAuthority.hash == current.hash else { throw TOSPQError.keyBinding }
             guard next.hash != current.hash else {
                 status.text = "This authority and payment policy are already installed."
                 return
             }
-            let result = try await coordinator.prepareControl(wallet: wallet, action: .migrate(next))
-            try Task.checkCancellation()
-            guard result.currentAuthority.hash == current.hash else { throw TOSPQError.keyBinding }
             prepared = result
             status.text = nil
         }
@@ -192,6 +192,9 @@ final class QuantumRecoveryControlsViewController: UIViewController {
             let signed = try await coordinator.authorizeAndEstimate(prepared)
             try Task.checkCancellation()
             try Self.requireUnexpired(signed.expiresAt)
+            guard signed.control.identity == identity, signed.control.requestHash == prepared.requestHash else {
+                throw TOSPQError.keyBinding
+            }
             self.prepared = signed.control
             quote = signed
             status.text = "The RESCUE request is signed. Review the fee before submitting."
@@ -209,6 +212,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
             let signed = try await coordinator.recoverControlAndEstimate(wallet: wallet)
             try Task.checkCancellation()
             try Self.requireUnexpired(signed.expiresAt)
+            guard signed.control.identity == identity else { throw TOSPQError.keyBinding }
             prepared = signed.control
             quote = signed
             status.text = "Review the saved RESCUE request and its refreshed fee."
@@ -298,7 +302,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
         Namespace: \(hex(current.namespace))
         Wallet version: \(current.suite.walletTitle)
         Signing role: RESCUE
-        Current policy: \(current.policy == .ready ? "PRIMARY enabled" : "RESCUE required")
+        Current policy: \(current.policy == .ready ? "READY (subject to retirement)" : "RESCUE required")
         Current key fingerprints (SHA-256)
         PRIMARY: \(hex(Data(SHA256.hash(data: current.primaryKey))))
         RESCUE: \(hex(Data(SHA256.hash(data: current.rescueKey))))
