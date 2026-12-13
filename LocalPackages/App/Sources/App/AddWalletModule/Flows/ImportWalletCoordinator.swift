@@ -345,11 +345,9 @@ private extension ImportWalletCoordinator {
                         output?.resetSubmission()
                         let alert = UIAlertController(title: "Wallet import failed", message: error.localizedDescription, preferredStyle: .alert)
                         if case TOSQuantumWalletCreationError.restoreAddressMismatch = error, let suite = self.recoverySuite {
-                            alert.addAction(UIAlertAction(title: "Review account ID", style: .default) { [weak self] _ in
-                                guard let self else { return }
-                                let screen = QuantumRestoreAccountViewController(suite: suite, initial: self.recoveryAccount)
-                                screen.didConfirm = { [weak self] in self?.recoveryAccount = $0 }
-                                self.router.rootViewController.present(UINavigationController(rootViewController: screen), animated: true)
+                            let coordinator = self
+                            alert.addAction(UIAlertAction(title: "Review account ID", style: .default) { _ in
+                                coordinator.presentRecoveryAccountReview(suite: suite)
                             })
                         } else {
                             alert.addAction(UIAlertAction(title: "Configure TOS Node", style: .default) { _ in
@@ -367,6 +365,15 @@ private extension ImportWalletCoordinator {
 
         module.view.setupBackButton()
         router.push(viewController: module.view, animated: animated)
+    }
+
+    @MainActor
+    private func presentRecoveryAccountReview(suite: TOSQuantumPrimarySuite) {
+        let screen = QuantumRestoreAccountViewController(suite: suite, initial: recoveryAccount)
+        screen.didConfirm = { [weak self] account in
+            self?.recoveryAccount = account
+        }
+        router.rootViewController.present(UINavigationController(rootViewController: screen), animated: true)
     }
 
     func importWallet(
