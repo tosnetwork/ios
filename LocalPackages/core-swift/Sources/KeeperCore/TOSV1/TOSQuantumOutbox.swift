@@ -23,6 +23,7 @@ public final class TOSQuantumOutbox {
         public let requestHash: Data
         public let signingPublicKey: Data
         public let paymentIntent: TOSQuantumPaymentIntent?
+        public fileprivate(set) var controlExpectedDataHash: Data? = nil
         public let deploy: Bool
         public fileprivate(set) var phase: Phase
         public fileprivate(set) var signature: Data?
@@ -452,7 +453,7 @@ public final class TOSQuantumOutbox {
     /// A different trusted anchor cannot open another slot for the same wallet.
     public func reserve(identity: TOSQuantumSelfPayIdentity, profile: TOSQuantumNetworkProfile,
                         request: TOSQuantumSelfPayRequest, deploy: Bool,
-                        paymentIntent: TOSQuantumPaymentIntent? = nil) throws -> Entry {
+                        paymentIntent: TOSQuantumPaymentIntent? = nil, controlExpectedDataHash: Data? = nil) throws -> Entry {
         try identity.requireNetwork(globalID: request.globalID, namespace: request.namespace)
         guard request.wallet == identity.address, request.suite == identity.wallet.initialAuthority.suite,
               profile.globalID == request.globalID else { throw Error.invalidRecord }
@@ -467,9 +468,13 @@ public final class TOSQuantumOutbox {
             guard try read(identity) == nil else { throw Error.occupied }
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             guard files.filter({ $0.pathExtension == "json" }).count < 64 else { throw Error.capacity }
-            let entry = Entry(version: 1, id: UUID(), identity: identity, profile: profile, role: request.role,
+            var entry = Entry(version: 1, id: UUID(), identity: identity, profile: profile, role: request.role,
                 requestBOC: boc, requestHash: request.digest, signingPublicKey: request.signingPublicKey,
                 paymentIntent: paymentIntent, deploy: deploy, phase: .reserved)
+            if let hash = controlExpectedDataHash {
+                guard hash.count == 32, !deploy, paymentIntent == nil, try TOSQuantumStoredRequest(entry: entry).controlAction != nil else { throw Error.invalidRecord }
+                entry.controlExpectedDataHash = hash
+            }
             // Budget without relying on placeholder cell sharing or JSON slash
             // escaping. The actual signature can share fewer cells than zeros.
             var largest = entry
@@ -553,7 +558,7 @@ public final class TOSQuantumOutbox {
     public func beginSubmission(_ entry: Entry) throws -> Data {
         var result: Data?
         try update(entry, allowed: [.signed, .submitting, .unknown]) { current in
-            guard current.paymentIntent == nil, let boc = current.signedBOC else { throw Error.invalidTransition }
+            guard current.paymentIntent == nil, current.controlExpectedDataHash == nil, let boc = current.signedBOC else { throw Error.invalidTransition }
             current.phase = .submitting; result = boc
         }
         guard let result else { throw Error.invalidRecord }
@@ -563,11 +568,20 @@ public final class TOSQuantumOutbox {
     /// Payment broadcast requires a current native quote capability. Save both
     /// the fee confirmation and attempt before exposing any bytes to transport.
     internal func beginPaymentSubmission(_ entry: Entry, quote: TOSQuantumPaymentQuote, now: Int64) throws -> Data {
+        try beginQuotedSubmission(entry, approval: quote.approval) { try quote.requireFresh(entry: $0, now: now) }
+    }
+
+    internal func beginControlSubmission(_ entry: Entry, quote: TOSQuantumControlQuote, now: Int64) throws -> Data {
+        try beginQuotedSubmission(entry, approval: quote.approval) { try quote.requireFresh(entry: $0, now: now) }
+    }
+
+    private func beginQuotedSubmission(_ entry: Entry, approval: TOSQuantumPaymentQuote.Approval,
+                                       validate: (Entry) throws -> Void) throws -> Data {
         var result: Data?
         try update(entry, allowed: [.signed, .submitting, .unknown]) { current in
-            try quote.requireFresh(entry: current, now: now)
+            try validate(current)
             guard let boc = current.signedBOC else { throw Error.invalidRecord }
-            current.feeApproval = quote.approval
+            current.feeApproval = approval
             current.phase = .submitting
             result = boc
         }
@@ -578,6 +592,19 @@ public final class TOSQuantumOutbox {
     /// RPC acceptance is not inclusion. Both success and timeout retain the slot.
     public func markUnknown(_ entry: Entry) throws {
         try update(entry, allowed: [.submitting, .unknown]) { $0.phase = .unknown }
+    }
+
+    internal func finishControl(_ proof: TOSQuantumPaymentCoordinator.ConfirmedControl) throws {
+        let entry = proof.entry
+        try locked {
+            try requireKnownAuthorizationHistory(entry.identity)
+            guard let current = try read(entry.identity), current.controlExpectedDataHash != nil,
+                  try TOSQuantumAuthorizationBinding(current) == TOSQuantumAuthorizationBinding(entry) else {
+                throw Error.invalidTransition
+            }
+            guard unlink(path(entry.identity).path) == 0 else { throw Error.storage }
+            try syncDirectory()
+        }
     }
 
     public func cancelUnsigned(_ entry: Entry) throws {
@@ -655,7 +682,12 @@ public final class TOSQuantumOutbox {
         guard entry.version == 1, entry.identity == identity, entry.profile.globalID == identity.wallet.initialAuthority.globalID,
               !entry.requestBOC.isEmpty, entry.requestBOC.count <= Self.maximumMessageBytes,
               entry.requestHash.count == 32, entry.signingPublicKey.count == entry.publicKeySize else { throw Error.invalidRecord }
-        do { _ = try TOSQuantumStoredRequest(entry: entry) }
+        do {
+            let stored = try TOSQuantumStoredRequest(entry: entry)
+            if let hash = entry.controlExpectedDataHash {
+                guard hash.count == 32, !entry.deploy, entry.paymentIntent == nil, stored.controlAction != nil else { throw Error.invalidRecord }
+            }
+        }
         catch { throw Error.invalidRecord }
         switch entry.phase {
         case .reserved, .signing:
@@ -670,8 +702,8 @@ public final class TOSQuantumOutbox {
         }
         if let approval = entry.feeApproval {
             guard [.submitting, .unknown].contains(entry.phase), let boc = entry.signedBOC,
-                  let intent = entry.paymentIntent else { throw Error.invalidRecord }
-            try approval.requireBound(message: boc, intent: intent)
+                  entry.paymentIntent != nil || entry.controlExpectedDataHash != nil else { throw Error.invalidRecord }
+            try approval.requireBound(message: boc, principal: entry.paymentIntent?.amount ?? 0)
         }
         return entry
     }

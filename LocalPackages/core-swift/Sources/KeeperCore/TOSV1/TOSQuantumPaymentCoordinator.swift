@@ -214,3 +214,226 @@ public final class TOSQuantumPaymentCoordinator {
         }
     }
 }
+
+public enum TOSQuantumControlOutcome {
+    case unverified
+    case includedWithoutExpectedState(transactionHash: Data)
+    case confirmed(transactionHash: Data)
+}
+
+extension TOSQuantumPaymentCoordinator {
+    public func currentControlAuthority(wallet: Wallet) async throws -> TOSQuantumSelfPayAuthority {
+        let (id, identity) = try context(wallet)
+        return try await perform(id: id) { [self] job in
+            let record = try TOSQuantumCreationRecord.load(id: id, baseDirectory: baseDirectory)
+            guard record.id == id, record.identity == identity else { throw Error.binding }
+            let accounts = TOSQuantumAccountReader(baseDirectory: baseDirectory, transport: {
+                try self.transport { job.isCancelled() }
+            }, now: now)
+            let observation = try accounts.observeEnrolled(id: id, identity: identity, profile: record.profile,
+                                                          configIndices: [8, 19, 48])
+            try observation.requireFresh(now: now())
+            guard case .active(let state) = observation.snapshot.status else { throw TOSQuantumControlError.inactive }
+            return state.authority
+        }
+    }
+}
+
+public struct TOSQuantumPreparedControl {
+    public let identity: TOSQuantumSelfPayIdentity
+    public let currentAuthority: TOSQuantumSelfPayAuthority
+    public let action: TOSQuantumControlAction
+    public let expiresAt: UInt32
+    public var requestHash: Data { request.digest }
+    internal let observation: TOSQuantumAccountReader.Observation
+    internal let request: TOSQuantumSelfPayRequest
+    internal let expectedDataHash: Data
+
+    internal init(observation: TOSQuantumAccountReader.Observation, action: TOSQuantumControlAction,
+                  now: Int64, deadline: UInt32? = nil) throws {
+        try observation.requireFresh(now: now)
+        try observation.network.requireSameCheckpoint(observation.proof)
+        guard case .active(let state) = observation.snapshot.status else { throw TOSQuantumControlError.inactive }
+        let authority = state.authority
+        let network = try TOSQuantumSelfPayNetwork(proof: observation.network, expectedGlobalID: observation.profile.globalID,
+                                                   now: now, maximumAge: TOSQuantumAccountReader.maximumAge)
+        try observation.identity.requireNetwork(globalID: network.globalID, namespace: network.namespace)
+        guard TOSQuantumProofBridge.supportsSelfPaySimulation(globalVersion: network.protocolVersion,
+            walletVersion: UInt32(authority.suite.contractVersion)) else { throw TOSQuantumControlError.unsupported }
+        guard let timestamp = UInt32(exactly: now) else { throw TOSPQError.invalidInput }
+        let time = max(timestamp, try observation.network.masterchainTime(),
+                       try observation.proof.provenAccountTime(expectedAddress: observation.identity.address.toRaw()))
+        guard time <= UInt32.max - 120 else { throw TOSPQError.invalidInput }
+        expiresAt = deadline ?? time + 120
+        let (wire, successor) = try action.transition(from: state)
+        let policy = try TOSRPCOrdinaryBOC.decode(observation.network.provenConfigParam(48).base64EncodedString())
+        request = try TOSQuantumSelfPayRequest(wallet: observation.identity.address, state: state, role: .rescue,
+            validUntil: expiresAt, action: wire, provenTime: time, primaryPolicy: policy)
+        if deadline == nil {
+            try TOSQuantumSelfPayFeeReserve.check(observation, request: request, deployment: false, intent: nil, deadline: expiresAt)
+        }
+        expectedDataHash = successor.cell.hash()
+        identity = observation.identity
+        currentAuthority = authority
+        self.action = action
+        self.observation = observation
+    }
+}
+
+extension TOSQuantumPaymentCoordinator {
+    public func prepareControl(wallet: Wallet, action: TOSQuantumControlAction) async throws -> TOSQuantumPreparedControl {
+        let (id, identity) = try context(wallet)
+        return try await perform(id: id) { [self] job in
+            let record = try TOSQuantumCreationRecord.load(id: id, baseDirectory: baseDirectory)
+            guard record.id == id, record.identity == identity else { throw Error.binding }
+            let accounts = TOSQuantumAccountReader(baseDirectory: baseDirectory, transport: {
+                try self.transport { job.isCancelled() }
+            }, now: now)
+            let observation = try accounts.observeEnrolled(id: id, identity: identity, profile: record.profile,
+                                                          configIndices: TOSQuantumSelfPayFeeReserve.indices)
+            return try TOSQuantumPreparedControl(observation: observation, action: action, now: now())
+        }
+    }
+}
+
+extension TOSQuantumPreparedControl {
+    internal func simulationRequest() throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["mode": "live", "account": identity.address.toRaw(),
+            "max_age_seconds": TOSQuantumAccountReader.maximumAge], options: [.sortedKeys])
+    }
+}
+
+extension TOSQuantumPaymentCoordinator {
+    private func estimateControl(_ control: TOSQuantumPreparedControl, entry: TOSQuantumOutbox.Entry,
+                                 job: Job) throws -> TOSQuantumControlQuote {
+        guard let bytes = entry.signedBOC else { throw Error.missingEntry }
+        let relay = try transport { job.isCancelled() }
+        let session = try TOSQuantumProofSession(walletID: control.observation.id,
+            locallyProvisionedAnchor: entry.profile.anchor(), baseDirectory: baseDirectory)
+        let simulation = try session.simulate(request: control.simulationRequest(), now: now(), signedMessage: bytes) {
+            query, capacity in
+            try job.check()
+            let response = try relay(query, capacity)
+            try job.check()
+            return response
+        }
+        return try TOSQuantumControlQuote(control: control, entry: entry, simulation: simulation, now: now())
+    }
+
+    public func authorizeAndEstimate(_ control: TOSQuantumPreparedControl) async throws -> TOSQuantumControlQuote {
+        let id = control.observation.id
+        return try await perform(id: id) { [self] job in
+            let record = try TOSQuantumCreationRecord.load(id: id, baseDirectory: baseDirectory)
+            guard record.identity == control.identity, record.profile == control.observation.profile else { throw Error.binding }
+            let authority = control.currentAuthority
+            let context = try TOSQuantumSeedKeychain.Context(network: authority.namespace, globalID: authority.globalID,
+                account: record.account, generation: record.generation, suite: authority.suite)
+            let custody = TOSQuantumSeedKeychain()
+            let rescue = try custody.publicKey(id: id, role: .rescue, context: context)
+            guard rescue == authority.rescueKey else { throw TOSQuantumControlError.custody }
+            if case .migrate(let successor) = control.action {
+                guard successor.rescueKey == rescue,
+                      try custody.publicKey(id: id, role: .primary, context: context) == successor.primaryKey else {
+                    throw TOSQuantumControlError.custody
+                }
+            }
+            try control.observation.requireFresh(now: now())
+            guard now() < Int64(control.expiresAt) else { throw Error.timedOut }
+            try job.check()
+            let entry = try outbox.reserve(identity: control.identity, profile: record.profile, request: control.request,
+                deploy: false, controlExpectedDataHash: control.expectedDataHash)
+            try outbox.signReserved(entry) { stored in
+                try job.check()
+                try control.observation.requireFresh(now: now())
+                guard now() < Int64(control.expiresAt) else { throw Error.timedOut }
+                return try signer(stored, id, context)
+            }
+            guard let signed = try pending(id: id, identity: control.identity), signed.id == entry.id else { throw Error.missingEntry }
+            return try estimateControl(control, entry: signed, job: job)
+        }
+    }
+
+    public func recoverControlAndEstimate(wallet: Wallet) async throws -> TOSQuantumControlQuote {
+        let (id, identity) = try context(wallet)
+        return try await perform(id: id) { [self] job in
+            guard let entry = try pending(id: id, identity: identity), entry.phase == .signed,
+                  entry.controlExpectedDataHash != nil else { throw Error.missingEntry }
+            let stored = try TOSQuantumStoredRequest(entry: entry)
+            guard let action = stored.controlAction else { throw Error.binding }
+            let accounts = TOSQuantumAccountReader(baseDirectory: baseDirectory, transport: {
+                try self.transport { job.isCancelled() }
+            }, now: now)
+            let observation = try accounts.observeEnrolled(id: id, identity: identity, profile: entry.profile,
+                                                          configIndices: [8, 19, 48])
+            let control = try TOSQuantumPreparedControl(observation: observation, action: action, now: now(), deadline: stored.deadline)
+            guard control.requestHash == entry.requestHash, control.expectedDataHash == entry.controlExpectedDataHash else { throw Error.binding }
+            return try estimateControl(control, entry: entry, job: job)
+        }
+    }
+
+    public func submit(_ quote: TOSQuantumControlQuote) async throws {
+        try await perform(id: quote.control.observation.id) { [self] job in
+            guard let entry = try outbox.pending(identity: quote.control.identity) else { throw Error.missingEntry }
+            try job.check()
+            let bytes = try outbox.beginControlSubmission(entry, quote: quote, now: now())
+            do {
+                try quote.requireFresh(entry: entry, now: now())
+                try job.check()
+                try broadcaster(bytes, { job.isCancelled() })
+            } catch {
+                try outbox.markUnknown(entry)
+                throw error
+            }
+            try outbox.markUnknown(entry)
+        }
+    }
+}
+
+extension TOSQuantumPaymentCoordinator {
+    struct ConfirmedControl {
+        let entry: TOSQuantumOutbox.Entry
+        fileprivate init(_ entry: TOSQuantumOutbox.Entry) { self.entry = entry }
+    }
+
+    public func controlOutcome(wallet: Wallet) async throws -> TOSQuantumControlOutcome {
+        let (id, identity) = try context(wallet)
+        return try await perform(id: id) { [self] job in
+            guard let entry = try pending(id: id, identity: identity), let expected = entry.controlExpectedDataHash,
+                  let signed = entry.signedBOC else { return .unverified }
+            let root = try TOSRPCOrdinaryBOC.decode(signed.base64EncodedString()).hash()
+            let accounts = TOSQuantumAccountReader(baseDirectory: baseDirectory, transport: {
+                try self.transport { job.isCancelled() }
+            }, now: now)
+            let observation = try accounts.observeEnrolled(id: id, identity: identity, profile: entry.profile)
+            let head = try observation.proof.provenTransactionHead(expectedAddress: identity.address.toRaw())
+            let rpc = try TOSQuantumRPCTransport(endpoint: Self.endpoint())
+            let query: TOSQuantumHistoryReader.Query = { address, logicalTime, hash in
+                let response = try rpc.call(method: "getTransactions", params: ["address": address, "limit": 1,
+                    "lt": String(logicalTime), "hash": hash.base64EncodedString()], isCancelled: job.isCancelled)
+                guard let items = response as? [[String: Any]], items.count == 1,
+                      let encoded = items[0]["data"] as? String else { throw TOSPQError.invalidInput }
+                return encoded
+            }
+            var time = head.logicalTime, hash = head.hash
+            while time != 0 {
+                try job.check()
+                let page = try TOSQuantumHistoryReader.walk(address: identity.address, logicalTime: time, hash: hash,
+                    limit: 20, query: query, stopped: job.isCancelled, until: { $0.inbound?.hash == root })
+                if let tx = page.transactions.last, tx.inbound?.hash == root {
+                    try observation.requireFresh(now: now())
+                    guard tx.inbound?.destination == identity.address, tx.inbound?.kind == .externalIn,
+                          tx.successfulExecution, tx.outbound.isEmpty, (tx.action?.skipped ?? 0) == 0,
+                          case .active(let state) = observation.snapshot.status, state.cell.hash() == expected else {
+                        return .includedWithoutExpectedState(transactionHash: tx.hash)
+                    }
+                    try job.check()
+                    try outbox.finishControl(ConfirmedControl(entry))
+                    return .confirmed(transactionHash: tx.hash)
+                }
+                time = page.nextTime
+                hash = page.nextHash
+            }
+            return .unverified
+        }
+    }
+}

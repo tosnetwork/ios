@@ -138,6 +138,26 @@ final class TOSQuantumSelfPayTests: XCTestCase {
                 try TOSQuantumSelfPayRequest(wallet: wallet.address, state: state, role: .rescue,
                     validUntil: 101, action: action, provenTime: 100)
             }
+            let active = try TOSQuantumSelfPayState(authority: original, walletID: 42, seqno: 7,
+                epoch: 8, primaryNonce: 9, rescueNonce: 10)
+            for action: TOSQuantumControlAction in [.configureRequired, .lockPrimary, .migrate(original)] {
+                let (_, next) = try action.transition(from: active)
+                XCTAssertEqual(next.epoch, 9)
+                XCTAssertEqual(next.walletID, 42)
+                XCTAssertEqual(next.primaryNonce, 0)
+                XCTAssertEqual(next.rescueNonce, 0)
+                switch action {
+                case .configureRequired:
+                    XCTAssertEqual(next.seqno, 8)
+                    XCTAssertEqual(next.authority.policy, .required)
+                case .lockPrimary:
+                    XCTAssertEqual(next.seqno, 7)
+                    XCTAssertEqual(next.retired, UInt16(1) << suite.rawValue)
+                case .migrate:
+                    XCTAssertEqual(next.seqno, 0)
+                    XCTAssertEqual(next.authority.hash, original.hash)
+                }
+            }
             let lock = try request(.lockPrimary, state: state)
             let payload = try XCTUnwrap(lock.request.refs.first).beginParse()
             XCTAssertEqual(try payload.loadUint(bits: 32), 0x4c4f434b)

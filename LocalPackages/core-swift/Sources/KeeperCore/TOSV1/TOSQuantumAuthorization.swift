@@ -9,6 +9,7 @@ internal struct TOSQuantumStoredRequest {
     let authorityHash: Data
     let epoch: UInt64
     let nonce: UInt64
+    private(set) var controlAction: TOSQuantumControlAction?
     let kind: UInt8
 
     init(entry: TOSQuantumOutbox.Entry) throws {
@@ -39,16 +40,19 @@ internal struct TOSQuantumStoredRequest {
             let actions = try body.loadRef(); try body.endParse()
             try TOSQuantumAuth.validateActions(actions)
         case 1:
+            controlAction = .configureRequired
             guard entry.role == .rescue, try body.loadUint(bits: 32) == 0x434f4e46,
                   try body.loadUint(bits: 2) == 2 else { throw TOSPQError.keyBinding }
             try body.endParse()
         case 3:
+            controlAction = .lockPrimary
             guard entry.role == .rescue, try body.loadUint(bits: 32) == 0x4c4f434b,
                   try body.loadUint(bits: 8) == UInt64(entry.suite.rawValue) else { throw TOSPQError.keyBinding }
             try body.endParse()
         case 4:
             guard entry.role == .rescue, try body.loadUint(bits: 32) == 0x4d494752 else { throw TOSPQError.keyBinding }
             let successor = try TOSQuantumSelfPayAuthority.parse(body.loadRef(), suite: entry.suite); try body.endParse()
+            controlAction = .migrate(successor)
             guard successor.globalID == entry.profile.globalID,
                   successor.namespace == entry.identity.wallet.initialAuthority.namespace else { throw TOSPQError.keyBinding }
         default: throw TOSPQError.keyBinding
@@ -101,6 +105,7 @@ internal struct TOSQuantumAuthorizationBinding: Equatable {
         let signature: OptionalBytes
         let signedBOC: OptionalBytes
         let intent: Intent
+        let controlExpectedDataHash: Data?
         let approvalPresent: Bool
         let approval: TOSQuantumPaymentQuote.Approval?
     }
@@ -120,7 +125,7 @@ internal struct TOSQuantumAuthorizationBinding: Equatable {
             nonce: request.nonce, actionKind: request.kind, signingPublicKey: entry.signingPublicKey,
             deploy: entry.deploy, phase: entry.phase.rawValue, signature: OptionalBytes(entry.signature),
             signedBOC: OptionalBytes(entry.signedBOC), intent: Intent(entry.paymentIntent),
-            approvalPresent: entry.feeApproval != nil, approval: entry.feeApproval)
+            controlExpectedDataHash: entry.controlExpectedDataHash, approvalPresent: entry.feeApproval != nil, approval: entry.feeApproval)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let bytes = try encoder.encode(material)
         guard bytes.count <= 2 * 1024 * 1024 else { throw TOSPQError.invalidInput }

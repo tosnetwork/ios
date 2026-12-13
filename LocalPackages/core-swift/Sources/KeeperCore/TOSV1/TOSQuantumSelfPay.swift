@@ -126,6 +126,54 @@ public enum TOSQuantumSelfPayAction {
     case migrate(TOSQuantumSelfPayAuthority)
 }
 
+public enum TOSQuantumControlError: LocalizedError {
+    case inactive, custody, retired, unsupported
+    public var errorDescription: String? {
+        switch self {
+        case .inactive: return "Recovery controls require an active wallet contract."
+        case .custody: return "This device does not hold the keys required for this change."
+        case .retired: return "The primary signing suite has been permanently locked."
+        case .unsupported: return "The installed simulator cannot quote this wallet on the verified network."
+        }
+    }
+}
+
+public enum TOSQuantumControlAction {
+    case configureRequired
+    case lockPrimary
+    case migrate(TOSQuantumSelfPayAuthority)
+
+    internal func transition(from state: TOSQuantumSelfPayState) throws -> (TOSQuantumSelfPayAction, TOSQuantumSelfPayState) {
+        guard state.epoch < UInt64.max else { throw TOSPQError.invalidInput }
+        let authority = state.authority
+        let wire: TOSQuantumSelfPayAction
+        let successor: TOSQuantumSelfPayAuthority
+        var retired = state.retired
+        var seqno = state.seqno
+        switch self {
+        case .configureRequired:
+            guard seqno < UInt32.max else { throw TOSPQError.invalidInput }
+            seqno += 1
+            successor = try TOSQuantumSelfPayAuthority(globalID: authority.globalID, namespace: authority.namespace,
+                primaryKey: authority.primaryKey, rescueKey: authority.rescueKey, policy: .required, suite: authority.suite)
+            wire = .configureRequired
+        case .lockPrimary:
+            guard retired == 0 else { throw TOSQuantumControlError.retired }
+            retired |= UInt16(1) << authority.suite.rawValue
+            successor = authority
+            wire = .lockPrimary
+        case .migrate(let next):
+            guard retired == 0 || next.policy == .required else { throw TOSQuantumControlError.retired }
+            successor = next
+            seqno = 0
+            wire = .migrate(next)
+        }
+        let next = try TOSQuantumSelfPayState(authority: successor, walletID: state.walletID, seqno: seqno,
+            retired: retired, epoch: state.epoch + 1)
+        return (wire, next)
+    }
+}
+
 /// Caller authenticates state and any CP48 at the same fresh checkpoint.
 /// PRIMARY execution and RESCUE migration to READY both require eligible CP48.
 /// A raw policy cell is structurally checked here, but is not a proof capability.
