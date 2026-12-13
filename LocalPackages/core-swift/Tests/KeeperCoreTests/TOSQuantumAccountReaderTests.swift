@@ -286,8 +286,75 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
         XCTAssertFalse(opened)
     }
 
+    /// Public December V3 ID 0 sender. Expected balance and transaction are from
+    /// the independently verified PRIMARY/RESCUE transfer receipts on global ID 42.
+    private func checkDecemberLiveAccount(history: Bool, env: [String: String]) async throws {
+        struct Vector: Decodable { let version: Int; let address, primary, rescue: String }
+        let vectors = try XCTUnwrap(Bundle.module.url(forResource: "tos-self-pay-restore", withExtension: "json"))
+        let row = try XCTUnwrap(JSONDecoder().decode([Vector].self, from: Data(contentsOf: vectors)).first { $0.version == 3 })
+        let identity = try TOSQuantumSelfPayIdentity(wallet: TOSQuantumSelfPayWallet(authority:
+            TOSQuantumSelfPayAuthority(globalID: 42, namespace: Data(repeating: 0x42, count: 32),
+                primaryKey: XCTUnwrap(Data(hex: row.primary)), rescueKey: XCTUnwrap(Data(hex: row.rescue)), suite: .mlDSA65)))
+        XCTAssertEqual(identity.address.toRaw(), row.address)
+        let endpoint = try XCTUnwrap(env["TOS_UI_RPC_URL"])
+        let url = try XCTUnwrap(URL(string: endpoint + "/jsonRPC"))
+        let profile = try TOSQuantumNetworkProfile(globalID: 42, rootHash: XCTUnwrap(env["TOS_QUANTUM_ROOT_HASH"]),
+            fileHash: XCTUnwrap(env["TOS_QUANTUM_FILE_HASH"]))
+        let id = UUID(), base = FileManager.default.temporaryDirectory.appendingPathComponent(id.uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try TOSQuantumCreationRecord(id: id, profile: profile, identity: identity).save(baseDirectory: base)
+        let relay = try TOSQuantumProofHTTPTransport(endpoint: url)
+        let transport: TOSQuantumProofBridge.Transport = { try relay.query($0, maximumBytes: $1) }
+        let session = try TOSQuantumProofSession(walletID: id, locallyProvisionedAnchor: profile.anchor(), baseDirectory: base)
+        _ = try session.enrollBound(request: TOSQuantumSelfPayNetwork.request(maximumAge: 300),
+            now: Int64(Date().timeIntervalSince1970), transport: transport)
+        let wallet = Wallet(id: id.uuidString, identity: WalletIdentity(network: .mainnet, kind: .Quantum(identity),
+            networkGlobalId: 42), metaData: WalletMetaData(label: "Public V3", tintColor: .defaultColor, icon: .icon(.wallet)),
+            setupSettings: WalletSetupSettings(), batterySettings: BatterySettings())
+        let accounts = TOSQuantumAccountReader(baseDirectory: base, transport: { transport })
+        if !history {
+            let snapshot = try await accounts.read(wallet: wallet)
+            guard case .active(let state) = snapshot.status else { return XCTFail("Expected active V3 sender") }
+            XCTAssertEqual(state.authority.suite, .mlDSA65)
+            XCTAssertEqual(snapshot.balance, 3_890_328_892)
+            return
+        }
+        let previousEndpoint = TOSRPCSettings.customEndpoint
+        try TOSRPCSettings.setCustomEndpoint(endpoint)
+        defer {
+            if let previousEndpoint { _ = try? TOSRPCSettings.setCustomEndpoint(previousEndpoint) }
+            else { TOSRPCSettings.reset() }
+        }
+        let reader = TOSQuantumHistoryReader(accounts: accounts)
+        let first = try await reader.read(wallet: wallet, limit: 1)
+        let second = try await reader.read(wallet: wallet, cursor: XCTUnwrap(first.next), limit: 1)
+        let rescue = try XCTUnwrap(first.transactions.first)
+        let primary = try XCTUnwrap(second.transactions.first)
+        XCTAssertEqual(first.checkpointTime, second.checkpointTime)
+        XCTAssertEqual(rescue.hash, Data(hex: "b72eb53b077c515c4add54254ab4f5296e54e0e39793127df103924c08f57259"))
+        XCTAssertEqual(rescue.logicalTime, 5_293_000_001)
+        XCTAssertEqual(rescue.previousHash, primary.hash)
+        XCTAssertEqual(rescue.outbound.first?.amount, 100_000_000)
+        XCTAssertEqual(primary.outbound.first?.amount, 1_000_000_000)
+        XCTAssertEqual(rescue.fees, 4_983_712)
+        let corrupt = TOSQuantumHistoryReader(accounts: accounts, query: { _ in
+            let rpc = try TOSQuantumRPCTransport(endpoint: url)
+            return { address, lt, hash in
+                let response = try rpc.call(method: "getTransactions", params: ["address": address, "limit": 1,
+                    "lt": String(lt), "hash": hash.base64EncodedString()])
+                let rows = try XCTUnwrap(response as? [[String: Any]])
+                var bytes = try XCTUnwrap(Data(base64Encoded: XCTUnwrap(rows.first?["data"] as? String)))
+                bytes[0] ^= 1
+                return bytes.base64EncodedString()
+            }
+        })
+        do { _ = try await corrupt.read(wallet: wallet, limit: 1); XCTFail("Accepted altered transaction bytes") }
+        catch TOSPQError.invalidInput {}
+    }
+
     func testLiveNativeReaderUsesOriginalEnrollment() async throws {
         let env = ProcessInfo.processInfo.environment
+        if env["TOS_QUANTUM_GLOBAL_ID"] == "42" { return try await checkDecemberLiveAccount(history: false, env: env) }
         guard let root = env["TOS_QUANTUM_ROOT_HASH"], !root.isEmpty,
               let file = env["TOS_QUANTUM_FILE_HASH"], !file.isEmpty,
               env["TOS_QUANTUM_GLOBAL_ID"] == "1",
@@ -321,6 +388,7 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
 
     func testLiveHistoryUsesProvenHeadRawCellsAndBoundPagination() async throws {
         let env = ProcessInfo.processInfo.environment
+        if env["TOS_QUANTUM_GLOBAL_ID"] == "42" { return try await checkDecemberLiveAccount(history: true, env: env) }
         guard let root = env["TOS_QUANTUM_ROOT_HASH"], !root.isEmpty,
               let file = env["TOS_QUANTUM_FILE_HASH"], !file.isEmpty,
               env["TOS_QUANTUM_GLOBAL_ID"] == "1",
