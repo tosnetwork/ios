@@ -153,7 +153,11 @@ internal final class TOSQuantumAccountReader {
         guard identity.wallet.initialAuthority.globalID == profile.globalID else { throw TOSPQError.keyBinding }
         let session = try TOSQuantumProofSession(walletID: id, locallyProvisionedAnchor: profile.anchor(), baseDirectory: baseDirectory)
         let relay = try transport()
-        let request = try JSONSerialization.data(withJSONObject: ["mode": "live", "max_age_seconds": Self.maximumAge, "config_params": configIndices])
+        var indices = configIndices
+        if identity.wallet.initialAuthority.suite != .mlDSA44, indices.contains(8), !indices.contains(21) {
+            indices.append(21)
+        }
+        let request = try JSONSerialization.data(withJSONObject: ["mode": "live", "max_age_seconds": Self.maximumAge, "config_params": indices])
         let network = try session.readBound(request: request, now: now(), transport: relay)
         let config = try TOSRPCOrdinaryBOC.decode(network.provenConfigParam(19).base64EncodedString()).beginParse()
         guard try config.loadInt(bits: 32) == Int64(profile.globalID) else { throw TOSPQError.keyBinding }

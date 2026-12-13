@@ -98,6 +98,22 @@ final class TOSQuantumPaymentTests: XCTestCase {
         XCTAssertEqual(decoded.comment.map { Data($0.utf8) }, Data(decomposed.utf8))
     }
 
+    func testVersionedRescuePaymentBindsWireRoleAndIntent() throws {
+        let intent = try TOSQuantumPaymentIntent(recipient: recipient, amount: 10, bounce: true)
+        let other = try TOSQuantumPaymentIntent(recipient: recipient, amount: 11, bounce: true)
+        for suite in [TOSQuantumPrimarySuite.mlDSA87, .mlDSA65] {
+            let authority = try TOSQuantumSelfPayAuthority(globalID: 42, namespace: Data(repeating: 1, count: 32),
+                primaryKey: Data(repeating: 2, count: suite.publicKeySize), rescueKey: Data(repeating: 3, count: 32),
+                suite: suite)
+            let wallet = try TOSQuantumSelfPayWallet(authority: authority)
+            let request = try TOSQuantumSelfPayRequest(wallet: wallet.address, state: TOSQuantumSelfPayState(authority: authority),
+                role: .rescue, validUntil: 120, action: .execute(intent.actions()), provenTime: 1)
+            try intent.requireBound(request: request.request, role: .rescue)
+            XCTAssertThrowsError(try intent.requireBound(request: request.request, role: .primary))
+            XCTAssertThrowsError(try other.requireBound(request: request.request, role: .rescue))
+        }
+    }
+
     func testIntentCannotDescribeAnotherAuthorizationOrRescueOperation() throws {
         let authority = try TOSQuantumSelfPayAuthority(globalID: 42, namespace: Data(repeating: 1, count: 32),
             primaryKey: Data(repeating: 2, count: 1312), rescueKey: Data(repeating: 3, count: 32))
