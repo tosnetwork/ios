@@ -94,9 +94,11 @@ final class TOSWalletUITests: XCTestCase {
             || name.contains("testDepositFromOrdinaryWalletOnIsolatedChain")
             || name.contains("testSavedPrivacyDepositReceiptAfterRestart"))
             && environment["TOS_PRIVACY_UI_USE_EXISTING_WALLET"] == "1"
+        let preserveRescueWallet = name.contains("testIsolatedV2RescuePaymentToCLIAccount")
+            && environment["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-rescue-id0-to-id42"
         let preservePaymentWallet = name.contains("testIsolatedV2FirstPaymentToCLIAccount")
             && environment["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-existing"
-        app.launchEnvironment["TOS_UI_TEST_RESET"] = (preservePrivacyWallet || preservePaymentWallet) ? "0" : "1"
+        app.launchEnvironment["TOS_UI_TEST_RESET"] = (preservePrivacyWallet || preservePaymentWallet || preserveRescueWallet) ? "0" : "1"
         app.launchEnvironment["TOS_RPC_URL"] = rpcURL
         app.launchEnvironment["TOS_UI_TEST_SEND_RECIPIENT"] = "Ef8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAU"
         app.launchEnvironment["TOS_UI_TEST_SEND_COMMENT"] = "TOS automated transfer"
@@ -404,9 +406,20 @@ final class TOSWalletUITests: XCTestCase {
     }
 
     func testIsolatedV2FirstPaymentToCLIAccount() throws {
+        try isolatedV2Payment(rescue: false)
+    }
+
+    func testIsolatedV2RescuePaymentToCLIAccount() throws {
+        try isolatedV2Payment(rescue: true)
+    }
+
+    private func isolatedV2Payment(rescue: Bool) throws {
         let env = ProcessInfo.processInfo.environment
         let reuse = env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-existing"
-        guard (reuse || env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-once"),
+        let authorized = rescue
+            ? env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-rescue-id0-to-id42"
+            : reuse || env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-once"
+        guard authorized,
               env["TOS_UI_RPC_URL"] == "http://127.0.0.1:18092",
               env["TOS_QUANTUM_GLOBAL_ID"] == "42",
               env["TOS_QUANTUM_ROOT_HASH"] == "737fd9a52d69f81250a1845edbb9a962faaa7559ef512366487ddb87fcb79c09",
@@ -416,7 +429,7 @@ final class TOSWalletUITests: XCTestCase {
         let sender = "0:ceaa897adfa9658c29c8bd3e9d08dc9edde78a8d1bc74a72c3440a4c34f73627"
         let recipient = "0:fed6dfea7b0dc9891ce32bdb1abc4cdf2e8a6054a1bd81f1b8623f6d03ebc7ce"
         let phrase = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
-        if reuse {
+        if reuse || rescue {
             assertNativeWalletHome()
             app.descendants(matching: .any)["Receive"].tap()
             let address = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[A-Za-z0-9_-]{48}")).firstMatch
@@ -450,18 +463,39 @@ final class TOSWalletUITests: XCTestCase {
             XCTAssertTrue(button.isHittable)
             button.tap()
         }
+        let details = app.staticTexts["quantum.payment.details"]
+        let status = app.staticTexts["quantum.payment.status"]
+        if rescue {
+            XCTAssertEqual(try rpcBalance(address: sender), 3_994_187_221)
+            XCTAssertEqual(try rpcBalance(address: recipient), 1_000_000_000)
+            tapAction("verify")
+            let prior = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Transaction: 31b8391967a451a36f47f610c4c2e3f11d3afae7c4a18ad1fbda460c6a8dfe20"), object: details)
+            XCTAssertEqual(XCTWaiter.wait(for: [prior], timeout: 60), .completed)
+            XCTAssertTrue(status.label.hasPrefix("Verified: this wallet sent"))
+            tapAction("end")
+            let expired = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Confirm to end the expired authorization"), object: status)
+            XCTAssertEqual(XCTWaiter.wait(for: [expired], timeout: 60), .completed)
+            tapAction("confirmEnd")
+            tapAction("startAnother")
+            let role = app.segmentedControls["quantum.payment.role"].buttons["RESCUE"]
+            for _ in 0..<8 where !role.isHittable { app.scrollViews["quantum.payment.form"].swipeDown() }
+            XCTAssertTrue(role.isHittable)
+            role.tap()
+            XCTAssertTrue(role.isSelected)
+        }
+        let transferAmount = rescue ? "0.1" : "1"
         let address = app.textFields["quantum.payment.recipient"]
         XCTAssertTrue(address.waitForExistence(timeout: 15))
         address.tap()
         address.typeText(recipient)
         let amount = app.textFields["quantum.payment.amount"]
         amount.tap()
-        amount.typeText("1")
+        amount.typeText(transferAmount)
         tapAction("review")
-        let details = app.staticTexts["quantum.payment.details"]
-        let firstDeployment = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Wallet deployment: Required"), object: details)
+        let deployment = rescue ? "Wallet deployment: Already deployed" : "Wallet deployment: Required"
+        let firstDeployment = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", deployment), object: details)
         XCTAssertEqual(XCTWaiter.wait(for: [firstDeployment], timeout: 90), .completed)
-        XCTAssertTrue(details.label.components(separatedBy: .newlines).contains("Amount: 1 TOS"))
+        XCTAssertTrue(details.label.components(separatedBy: .newlines).contains("Amount: " + transferAmount + " TOS"))
         XCTAssertTrue(details.label.contains(recipient))
         XCTAssertTrue(details.label.contains("Return on rejection: No"))
         tapAction("sign")
@@ -471,7 +505,6 @@ final class TOSWalletUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [fee], timeout: 90), .completed)
         retainScreenshot(named: "Isolated V2 signed fee review")
         tapAction("send")
-        let status = app.staticTexts["quantum.payment.status"]
         for _ in 0..<8 {
             tapAction("verify")
             let included = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", "Verified: this wallet sent"), object: status)
