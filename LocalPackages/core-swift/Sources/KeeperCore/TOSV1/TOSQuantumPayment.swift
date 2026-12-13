@@ -181,6 +181,7 @@ public struct TOSQuantumPreparedPayment {
         guard now > 0, now <= Int64(UInt32.max), (1...3600).contains(ttl) else { throw TOSPQError.invalidInput }
         guard role == .primary || observation.identity.wallet.initialAuthority.suite != .mlDSA44 else { throw TOSPQError.invalidInput }
         try observation.requireFresh(now: now)
+        try TOSQuantumSelfPayGas.requirePayment(observation, role: role, now: now)
         let network = try TOSQuantumSelfPayNetwork(proof: observation.network,
             expectedGlobalID: observation.profile.globalID, now: now, maximumAge: TOSQuantumAccountReader.maximumAge)
         try network.requireSameCheckpoint(observation.proof, now: now, suite: observation.identity.wallet.initialAuthority.suite)
@@ -216,7 +217,6 @@ public struct TOSQuantumPreparedPayment {
         let policy = try TOSRPCOrdinaryBOC.decode(observation.network.provenConfigParam(48).base64EncodedString())
         request = try TOSQuantumSelfPayRequest(wallet: observation.identity.address, state: state, role: role,
             validUntil: deadline, action: .execute(intent.actions()), provenTime: time, primaryPolicy: policy)
-        try TOSQuantumSelfPayGas.requirePayment(observation, role: request.role, now: now)
         self.observation = observation; self.network = network
         self.intent = intent; identity = observation.identity; profile = observation.profile
         observedBalance = observation.snapshot.balance; expiresAt = deadline
