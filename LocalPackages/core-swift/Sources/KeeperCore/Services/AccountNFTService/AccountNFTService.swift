@@ -34,22 +34,17 @@ final class AccountNFTServiceImplementation: AccountNFTService {
         offset: Int?,
         isIndirectOwnership: Bool
     ) async throws -> [NFT] {
-        do {
-            let nfts = try await apiProvider.api(wallet.network).getAccountNftItems(
-                address: wallet.address,
-                collectionAddress: collectionAddress,
-                limit: limit,
-                offset: offset,
-                isIndirectOwnership: isIndirectOwnership
-            )
-            for nft in nfts {
-                try? nftRepository.saveNFT(nft, key: nft.address.toRaw())
-            }
-            try? accountNFTRepository.saveNfts(nfts, key: wallet.friendlyAddress.toShort())
-            return nfts
-        } catch {
-            try? accountNFTRepository.saveNfts([], key: wallet.friendlyAddress.toShort())
-            throw error
+        let nfts = try await apiProvider.api(wallet.network).getAccountNftItems(
+            address: wallet.address,
+            collectionAddress: collectionAddress,
+            limit: limit,
+            offset: offset,
+            isIndirectOwnership: isIndirectOwnership
+        )
+        for nft in nfts {
+            try? nftRepository.saveNFT(nft, key: nft.address.toRaw())
         }
+        try? accountNFTRepository.saveNfts(nfts, key: wallet.friendlyAddress.toShort())
+        return nfts
     }
 }
