@@ -1345,9 +1345,12 @@ final class TOSWalletUITests: XCTestCase {
         for action in ["required", "lock", "ready"] {
             app.buttons["quantum.controls." + action].tap()
             let status = app.staticTexts["quantum.controls.status"]
+            if !status.isHittable { app.scrollViews.firstMatch.swipeUp() }
             let unavailable = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "label BEGINSWITH %@", "Recovery control unavailable."), object: status)
-            XCTAssertEqual(XCTWaiter.wait(for: [unavailable], timeout: 60), .completed)
+                predicate: NSPredicate(format: "label == %@", "Recovery control unavailable. Recovery controls require an active wallet contract."),
+                object: status)
+            XCTAssertEqual(XCTWaiter.wait(for: [unavailable], timeout: 60), .completed, action)
+            XCTAssertFalse(app.staticTexts["Enter passcode"].exists)
             XCTAssertFalse(app.buttons["quantum.controls.sign"].exists)
             XCTAssertFalse(app.buttons["quantum.controls.confirm"].exists)
         }
