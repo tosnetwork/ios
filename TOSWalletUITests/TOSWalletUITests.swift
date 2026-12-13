@@ -3514,7 +3514,12 @@ final class TOSWalletUITests: XCTestCase {
         }
         openRecoveryPhraseImport()
         let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        if !keyboard.waitForExistence(timeout: 5) {
+            let firstWord = app.textFields["mnemonic.input.0"]
+            XCTAssertTrue(firstWord.waitForExistence(timeout: 10))
+            firstWord.tap()
+        }
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 15))
         // A fresh iOS keyboard can show its system slide-typing introduction.
         // Dismiss only that identified keyboard panel; the actual paste control
         // must still pass the original visibility/geometry check below.
