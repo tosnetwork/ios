@@ -178,6 +178,15 @@ public struct TOSQuantumPreparedPayment {
     internal init(observation: TOSQuantumAccountReader.Observation, intent: TOSQuantumPaymentIntent,
                   now: Int64, ttl: UInt32, tokenObservation: TOSQuantumAccountReader.TokenObservation? = nil,
                   role: TOSQuantumRole = .primary) throws {
+        try self.init(boundObservation: observation, intent: intent, now: now, ttl: ttl,
+                      tokenObservation: tokenObservation, role: role)
+        try TOSQuantumSelfPayFeeReserve.check(observation, request: request, deployment: requiresDeployment,
+                                              intent: intent, deadline: expiresAt)
+    }
+
+    private init(boundObservation observation: TOSQuantumAccountReader.Observation, intent: TOSQuantumPaymentIntent,
+                 now: Int64, ttl: UInt32, tokenObservation: TOSQuantumAccountReader.TokenObservation?,
+                 role: TOSQuantumRole) throws {
         guard now > 0, now <= Int64(UInt32.max), (1...3600).contains(ttl) else { throw TOSPQError.invalidInput }
         guard role == .primary || observation.identity.wallet.initialAuthority.suite != .mlDSA44 else { throw TOSPQError.invalidInput }
         try observation.requireFresh(now: now)
@@ -238,7 +247,7 @@ public struct TOSQuantumPreparedPayment {
         let time = max(UInt32(now), max(try observation.network.masterchainTime(),
             try observation.proof.provenAccountTime(expectedAddress: entry.identity.address.toRaw())))
         guard deadline > time else { throw Error.expired }
-        try self.init(observation: observation, intent: intent, now: now, ttl: deadline - time, tokenObservation: tokenObservation, role: entry.role)
+        try self.init(boundObservation: observation, intent: intent, now: now, ttl: deadline - time, tokenObservation: tokenObservation, role: entry.role)
         guard request.digest == entry.requestHash,
               requiresDeployment == entry.deploy else { throw TOSPQError.keyBinding }
     }
@@ -268,7 +277,7 @@ public final class TOSQuantumPaymentService {
         guard (1...3600).contains(ttl) else { throw TOSPQError.invalidInput }
         guard case .Quantum(let identity) = wallet.identity.kind,
               wallet.identity.networkGlobalId == identity.wallet.initialAuthority.globalID else { throw TOSPQError.keyBinding }
-        let observation = try await reader.observe(wallet: wallet, configIndices: [8, 19, 48])
+        let observation = try await reader.observe(wallet: wallet, configIndices: TOSQuantumSelfPayFeeReserve.indices(for: intent))
         try Task.checkCancellation()
         let tokenObservation = try intent.tokenTransfer.map {
             try reader.observeToken(owner: observation, master: $0.master, wallet: $0.wallet)

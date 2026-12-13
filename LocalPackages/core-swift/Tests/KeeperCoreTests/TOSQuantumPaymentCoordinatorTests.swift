@@ -318,7 +318,7 @@ final class TOSQuantumPaymentCoordinatorTests: XCTestCase {
             case 4: name = "masterchain-info.tl"
             case 168: name = "chain-0000.tl"
             case 120: name = "account.tl"
-            case 88, 96, 104: name = "exec-config.tl"
+            case 88, 96, 104, 116: name = "exec-config.tl"
             default: throw TOSPQError.invalidInput
             }
             let bytes = try Data(contentsOf: assets.appendingPathComponent("material/" + name))
@@ -327,7 +327,7 @@ final class TOSQuantumPaymentCoordinatorTests: XCTestCase {
         }
         func payment(amount: BigUInt = 10_000_000_000, comment: String? = nil) throws -> TOSQuantumPreparedPayment {
             let reader = TOSQuantumAccountReader(baseDirectory: base, transport: { self.query }, now: { self.clock })
-            let observation = try reader.observeEnrolled(id: id, identity: identity, profile: profile, configIndices: [8, 19, 48])
+            let observation = try reader.observeEnrolled(id: id, identity: identity, profile: profile, configIndices: TOSQuantumSelfPayFeeReserve.indices)
             let recipient = try Address.parse("0:8cd34918c9b179b3f22da35bf741c9713f2b19642871e03f777280db2594bbd0")
             let intent = try TOSQuantumPaymentIntent(recipient: recipient, amount: amount, bounce: false, comment: comment)
             return try TOSQuantumPreparedPayment(observation: observation, intent: intent, now: clock, ttl: 120)

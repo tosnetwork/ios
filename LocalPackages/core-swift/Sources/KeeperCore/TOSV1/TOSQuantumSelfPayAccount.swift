@@ -17,6 +17,7 @@ public struct TOSQuantumSelfPayAccount {
         public let status: Status
         public let balance: BigUInt, storageDebt: BigUInt
         public let lastPaid: UInt32
+        public let usedCells: UInt64, usedBits: UInt64
     }
     private let proof: TOSQuantumProofBridge.BoundRead
     private let observed: Snapshot
@@ -49,17 +50,18 @@ public struct TOSQuantumSelfPayAccount {
 
     /// Pure codec only. Only the proof constructor can mint the account capability.
     internal static func decode(_ boc: Data?, wallet: TOSQuantumSelfPayWallet) throws -> Snapshot {
-        guard let boc else { return Snapshot(status: .absent, balance: 0, storageDebt: 0, lastPaid: 0) }
+        guard let boc else { return Snapshot(status: .absent, balance: 0, storageDebt: 0, lastPaid: 0, usedCells: 0, usedBits: 0) }
         let root = try TOSRPCOrdinaryBOC.decode(boc.base64EncodedString())
         let s = try root.beginParse()
         guard try s.loadBoolean() else { throw TOSPQError.invalidInput }
         let address: Address = try s.loadType()
         guard address == wallet.address else { throw TOSPQError.keyBinding }
-        for _ in 0..<2 {
+        func storageCount() throws -> UInt64 {
             let count = Int(try s.loadUint(bits: 3))
             guard count < 7 else { throw TOSPQError.invalidInput }
-            try s.skip(count * 8)
+            return count == 0 ? 0 : try s.loadUint(bits: count * 8)
         }
+        let usedCells = try storageCount(), usedBits = try storageCount()
         switch try s.loadUint(bits: 3) {
         case 0: break
         case 1: try s.skip(256)
@@ -77,10 +79,10 @@ public struct TOSQuantumSelfPayAccount {
         if try s.loadBoolean() {
             let active = try TOSQuantumAccountState.snapshot(boc, expectedAddress: wallet.address, expectedCode: wallet.code)
             let state = try wallet.readState(account: address, code: wallet.code, data: active.data)
-            return Snapshot(status: .active(state), balance: active.balance, storageDebt: active.storageDebt, lastPaid: active.lastPaid)
+            return Snapshot(status: .active(state), balance: active.balance, storageDebt: active.storageDebt, lastPaid: active.lastPaid, usedCells: usedCells, usedBits: usedBits)
         }
         let status: Status = try s.loadBoolean() ? .frozen(s.loadBytes(32)) : .uninitialized
         try s.endParse()
-        return Snapshot(status: status, balance: balance, storageDebt: debt, lastPaid: lastPaid)
+        return Snapshot(status: status, balance: balance, storageDebt: debt, lastPaid: lastPaid, usedCells: usedCells, usedBits: usedBits)
     }
 }

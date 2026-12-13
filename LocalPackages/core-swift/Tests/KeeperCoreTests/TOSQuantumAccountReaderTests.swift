@@ -17,14 +17,19 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
     private final class Fixture {
         let base: URL, assets: URL, id = UUID(), identity: TOSQuantumSelfPayIdentity
         let profile: TOSQuantumNetworkProfile, now: Int64
+        let paymentAssets: URL?
         let role: String
-        init(_ role: String = "active", globalID: Int32 = 1) throws {
+        init(_ role: String = "active", globalID: Int32 = 1, fullSchedule: Bool = false) throws {
             self.role = role
             let resources = try XCTUnwrap(Bundle.module.url(forResource: "quantum-self-pay-live", withExtension: nil))
             assets = resources
+            let full = fullSchedule ? try XCTUnwrap(Bundle.module.url(forResource: "quantum-payment", withExtension: nil)) : nil
+            paymentAssets = full
             func data(_ n: String) throws -> Data { try Data(contentsOf: resources.appendingPathComponent(n)) }
             let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: data("manifest.json")) as? [String: Any])
-            now = try XCTUnwrap(manifest["controlled_now"] as? NSNumber).int64Value
+            if let full {
+                now = try XCTUnwrap(Int64(String(contentsOf: full.appendingPathComponent("clock.txt")).trimmingCharacters(in: .whitespacesAndNewlines)))
+            } else { now = try XCTUnwrap(manifest["controlled_now"] as? NSNumber).int64Value }
             let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data("public-self-pay-accounts.json")) as? [String: Any])
             let records = try XCTUnwrap(fixture["accounts"] as? [String: [String: Any]])
             let encoded = try XCTUnwrap(records[role]?["identity_boc"] as? String)
@@ -35,7 +40,7 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
                 identity = try TOSQuantumSelfPayIdentity(wallet: TOSQuantumSelfPayWallet(authority:
                     TOSQuantumSelfPayAuthority(globalID: globalID, namespace: a.namespace, primaryKey: a.primaryKey, rescueKey: a.rescueKey)))
             }
-            let anchor = try XCTUnwrap(JSONSerialization.jsonObject(with: data("anchor.json")) as? [String: Any])
+            let anchor = try XCTUnwrap(JSONSerialization.jsonObject(with: full.map { try Data(contentsOf: $0.appendingPathComponent("anchor.json")) } ?? data("anchor.json")) as? [String: Any])
             profile = try TOSQuantumNetworkProfile(globalID: globalID,
                 rootHash: XCTUnwrap(anchor["root_hash"] as? String), fileHash: XCTUnwrap(anchor["file_hash"] as? String))
             base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -46,6 +51,11 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
         deinit { try? FileManager.default.removeItem(at: base) }
         func data(_ name: String) throws -> Data { try Data(contentsOf: assets.appendingPathComponent(name)) }
         func transcript(account: Bool) throws -> Transcript {
+            if let full = paymentAssets {
+                var names = ["masterchain-info.tl", "chain-0000.tl", "exec-config.tl"]
+                if account { names += ["chain-0000.tl", "account.tl"] }
+                return try Transcript(names.map { try Data(contentsOf: full.appendingPathComponent("material/" + $0)) })
+            }
             var names = ["policy/material/masterchain-info.tl", "policy/material/chain-0000.tl", "policy/material/config.tl"]
             if account { names += [role + "/material/chain-0000.tl", role + "/material/account.tl"] }
             return try Transcript(names.map(data))
@@ -144,7 +154,7 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
     }
 
     func testPrimaryPaymentPreparesFromAuthenticatedAccountAndJournalsMatchingIntent() async throws {
-        let f = try Fixture(); try f.enroll(); let t = try f.transcript(account: true)
+        let f = try Fixture(fullSchedule: true); try f.enroll(); let t = try f.transcript(account: true)
         let reader = TOSQuantumAccountReader(baseDirectory: f.base, transport: { t.query }, now: { f.now })
         let service = TOSQuantumPaymentService(reader: reader, now: { f.now })
         let recipient = Address(workchain: 0, hash: Data(repeating: 0x42, count: 32))
@@ -152,7 +162,7 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
         let payment = try await service.prepare(wallet: f.wallet(), intent: intent, ttl: 60)
         XCTAssertEqual(t.calls, 5); XCTAssertFalse(payment.requiresDeployment)
         XCTAssertEqual(payment.identity, f.identity); XCTAssertEqual(payment.profile, f.profile)
-        XCTAssertEqual(payment.observedBalance, 1_000_000_000_000_000)
+        XCTAssertGreaterThan(payment.observedBalance, intent.amount)
         XCTAssertEqual(payment.expiresAt, UInt32(f.now) + 60); XCTAssertEqual(payment.request.role, .primary)
         try intent.requireBound(request: payment.request.request, role: .primary)
         let outbox = try TOSQuantumOutbox(baseDirectory: f.base.appendingPathComponent("outbox"))
@@ -176,7 +186,7 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
     }
 
     func testExpiredPaymentCannotReserveWhileItsAccountProofIsStillYoung() async throws {
-        let f = try Fixture(); try f.enroll(); let t = try f.transcript(account: true)
+        let f = try Fixture(fullSchedule: true); try f.enroll(); let t = try f.transcript(account: true)
         let reader = TOSQuantumAccountReader(baseDirectory: f.base, transport: { t.query }, now: { f.now })
         let intent = try TOSQuantumPaymentIntent(recipient: f.identity.address, amount: 1, bounce: false)
         let payment = try await TOSQuantumPaymentService(reader: reader, now: { f.now })
@@ -205,7 +215,7 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
         XCTAssertEqual(t.calls, 0)
     }
 
-    func testPrefundedPaymentRetainsBirthDeploymentAndAbsentAccountRequiresFunding() throws {
+    func testPrefundedPaymentRequiresAuthenticatedTariffsAndAbsentAccountRequiresFunding() throws {
         for role in ["prefunded", "absent"] {
             let f = try Fixture(role); try f.enroll(); let t = try f.transcript(account: true)
             let reader = TOSQuantumAccountReader(baseDirectory: f.base, transport: { t.query }, now: { f.now })
@@ -213,16 +223,54 @@ final class TOSQuantumAccountReaderTests: XCTestCase {
                                                         configIndices: [8, 19, 48])
             let intent = try TOSQuantumPaymentIntent(recipient: f.identity.address, amount: 1_000_000_000, bounce: false)
             if role == "prefunded" {
-                let payment = try TOSQuantumPreparedPayment(observation: observation, intent: intent, now: f.now, ttl: 60)
-                XCTAssertTrue(payment.requiresDeployment); XCTAssertEqual(payment.identity, f.identity)
-                XCTAssertEqual(payment.request.wallet, f.identity.address)
-                XCTAssertEqual(payment.request.signingPublicKey, f.identity.wallet.initialAuthority.primaryKey)
+                // This historical selective proof includes policy but omits the fee schedule.
+                XCTAssertThrowsError(try TOSQuantumPreparedPayment(observation: observation, intent: intent,
+                                                                   now: f.now, ttl: 60))
             } else {
                 XCTAssertThrowsError(try TOSQuantumPreparedPayment(observation: observation, intent: intent, now: f.now, ttl: 60)) { error in
                     guard case TOSQuantumPreparedPayment.Error.insufficientValue = error else { return XCTFail("Wrong funding refusal: \(error)") }
                 }
             }
             XCTAssertEqual(t.calls, 5)
+        }
+    }
+
+    func testFundedDeploymentReservesFeesBeforeAuthorization() throws {
+        let resources = try XCTUnwrap(Bundle.module.url(forResource: "quantum-payment", withExtension: nil))
+            .appendingPathComponent("funded-fee-v17")
+        func data(_ name: String) throws -> Data { try Data(contentsOf: resources.appendingPathComponent(name)) }
+        let now = try XCTUnwrap(Int64(String(decoding: data("clock.txt"), as: UTF8.self)))
+        let birth = try JSONDecoder().decode([String: String].self, from: data("birth.json"))
+        let address = try Address.parse(XCTUnwrap(birth["address"]))
+        let state = try TOSRPCOrdinaryBOC.decode(Data(hex: XCTUnwrap(birth["state_init_boc"])).base64EncodedString())
+        let identity = try TOSQuantumSelfPayIdentity(cell: Builder().store(uint: 0x51534931, bits: 32)
+            .store(data: address.hash).store(ref: state).endCell())
+        let anchor = try JSONSerialization.jsonObject(with: data("anchor.json")) as? [String: Any]
+        let profile = try TOSQuantumNetworkProfile(globalID: 42, rootHash: XCTUnwrap(anchor?["root_hash"] as? String),
+                                                  fileHash: XCTUnwrap(anchor?["file_hash"] as? String))
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), id = UUID()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let paths = ["masterchain-info.tl", "chain-0000.tl", "config.tl", "chain-0000.tl", "account.tl"]
+        let replies = try paths.map { try data("material/" + $0) }
+        let enrollment = Transcript(Array(replies.prefix(3))), reads = Transcript(replies)
+        let session = try TOSQuantumProofSession(walletID: id, locallyProvisionedAnchor: profile.anchor(), baseDirectory: base)
+        let query = try JSONSerialization.data(withJSONObject: ["mode": "live", "max_age_seconds": 300,
+                                                                "config_params": TOSQuantumSelfPayFeeReserve.indices])
+        _ = try session.enrollBound(request: query, now: now, transport: enrollment.query)
+        let reader = TOSQuantumAccountReader(baseDirectory: base, transport: { reads.query }, now: { now })
+        let observation = try reader.observeEnrolled(id: id, identity: identity, profile: profile,
+                                                    configIndices: TOSQuantumSelfPayFeeReserve.indices)
+        XCTAssertEqual(observation.snapshot.balance, 5_000_000_000)
+        func prepare(_ amount: BigUInt) throws -> TOSQuantumPreparedPayment {
+            try TOSQuantumPreparedPayment(observation: observation,
+                intent: TOSQuantumPaymentIntent(recipient: address, amount: amount, bounce: false), now: now, ttl: 60)
+        }
+        let prepared = try prepare(1_000_000_000)
+        XCTAssertTrue(prepared.requiresDeployment)
+        XCTAssertEqual(prepared.identity.wallet.stateInit.hash(), state.hash())
+        XCTAssertEqual(prepared.request.signingPublicKey, identity.wallet.initialAuthority.primaryKey)
+        XCTAssertThrowsError(try prepare(observation.snapshot.balance)) { error in
+            guard case TOSQuantumPreparedPayment.Error.insufficientValue = error else { return XCTFail("Unexpected error: \(error)") }
         }
     }
 
