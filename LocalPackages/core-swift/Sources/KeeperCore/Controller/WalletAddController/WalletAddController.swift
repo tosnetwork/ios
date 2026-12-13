@@ -70,6 +70,8 @@ public final class WalletAddController {
         mnemonicWords: [String],
         profile: TOSQuantumNetworkProfile,
         suite: TOSQuantumPrimarySuite = .mlDSA44,
+        accountID: UInt32? = 0,
+        expectedAddress: Address? = nil,
         setupSettings: WalletSetupSettings = WalletSetupSettings(),
         onEnrollment: (UUID) -> Void = { _ in }
     ) async throws {
@@ -84,6 +86,7 @@ public final class WalletAddController {
                 metaData: metaData, setupSettings: setupSettings, batterySettings: BatterySettings())
         }
         try await TOSQuantumWalletCreation().restore(words: mnemonic.mnemonicWords, profile: profile, suite: suite,
+            accountID: accountID, expectedAddress: expectedAddress,
             existing: { identity in
                 let matches = try self.walletsStore.registeredWallets().filter { wallet in
                     guard case .Quantum(let current) = wallet.identity.kind else { return false }

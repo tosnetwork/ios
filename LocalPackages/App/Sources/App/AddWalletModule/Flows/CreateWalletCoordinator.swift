@@ -136,7 +136,7 @@ private extension CreateWalletCoordinator {
                             self.selectedCreationProfile = record.profile
                             self.openBackupIntro(router: childRouter, animated: false,
                                 passcode: passcode, phrase: phrase, resumeID: record.id,
-                                profile: record.profile)
+                                profile: record.profile, accountID: record.identity.wallet.walletID)
                             self.router.present(navigationController, onDismiss: { [weak coordinator = self] in
                                 if coordinator?.isManagingRecovery != true { coordinator?.didCancel?() }
                             })
@@ -373,11 +373,12 @@ private extension CreateWalletCoordinator {
         passcode: String,
         phrase: [String]? = nil,
         resumeID: UUID? = nil,
-        profile: TOSQuantumNetworkProfile
+        profile: TOSQuantumNetworkProfile,
+        accountID: UInt32 = 0
     ) {
         selectedCreationProfile = profile
         func backupDetails(_ suite: TOSQuantumPrimarySuite, _ network: TOSQuantumNetworkProfile) -> String {
-            "\(suite.walletTitle)\n\(suite.creationGuidance)\n\nKeep this wallet version and trusted network with your recovery phrase.\nGlobal ID: \(network.globalID)\nZerostate root hash: \(network.rootHash)\nZerostate file hash: \(network.fileHash)"
+            "\(suite.walletTitle)\n\(suite.creationGuidance)\n\nKeep this wallet version, account ID and trusted network with your recovery phrase.\nAccount ID: \(accountID)\nGlobal ID: \(network.globalID)\nZerostate root hash: \(network.rootHash)\nZerostate file hash: \(network.fileHash)"
         }
         let model = OnboardingInfoView.Model(
             icon: .TKUIKit.Icons.Size128.textbook,
