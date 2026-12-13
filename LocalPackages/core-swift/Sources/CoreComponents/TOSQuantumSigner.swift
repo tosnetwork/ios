@@ -18,6 +18,24 @@ public enum TOSQuantumPurpose: Int32, Sendable {
 public enum TOSQuantumPrimarySuite: Int32, CaseIterable, Sendable {
     case mlDSA44 = 1, mlDSA65 = 5, mlDSA87 = 6
 
+    public func selfPayPurpose(for role: TOSQuantumRole) -> TOSQuantumPurpose {
+        guard role == .rescue else { return .selfPay }
+        switch self {
+        case .mlDSA44: return .selfPay
+        case .mlDSA65: return .selfPayV3Rescue
+        case .mlDSA87: return .selfPayV2Rescue
+        }
+    }
+
+    fileprivate func allows(_ purpose: TOSQuantumPurpose, role: TOSQuantumRole) -> Bool {
+        switch purpose {
+        case .selfPay, .selfPayV2Rescue, .selfPayV3Rescue:
+            return purpose == selfPayPurpose(for: role)
+        default:
+            return self == .mlDSA44
+        }
+    }
+
     public var contractVersion: UInt8 {
         switch self {
         case .mlDSA44: return 1
@@ -52,7 +70,8 @@ public enum TOSQuantumSigner {
     }
     public static func sign(role: TOSQuantumRole, suite: TOSQuantumPrimarySuite = .mlDSA44, purpose: TOSQuantumPurpose, seed: Data,
                             expectedPublicKey: Data, digest: Data) throws -> Data {
-        try sign(nativeRole: role == .primary ? suite.rawValue : role.rawValue, purpose: purpose, seed: seed,
+        guard suite.allows(purpose, role: role) else { throw TOSPQError.invalidInput }
+        return try sign(nativeRole: role == .primary ? suite.rawValue : role.rawValue, purpose: purpose, seed: seed,
                  expectedPublicKey: expectedPublicKey, digest: digest)
     }
 
@@ -91,7 +110,8 @@ public enum TOSQuantumSigner {
         return signature
     }
     public static func verify(role: TOSQuantumRole, suite: TOSQuantumPrimarySuite = .mlDSA44, purpose: TOSQuantumPurpose, publicKey: Data, digest: Data, signature: Data) -> Bool {
-        verify(nativeRole: role == .primary ? suite.rawValue : role.rawValue, purpose: purpose, publicKey: publicKey, digest: digest, signature: signature)
+        guard suite.allows(purpose, role: role) else { return false }
+        return verify(nativeRole: role == .primary ? suite.rawValue : role.rawValue, purpose: purpose, publicKey: publicKey, digest: digest, signature: signature)
     }
 
     public static func verify(primary suite: TOSQuantumPrimarySuite, publicKey: Data, digest: Data, signature: Data) -> Bool {

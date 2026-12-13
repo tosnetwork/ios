@@ -18,14 +18,7 @@ public final class TOSQuantumOutbox {
         var suite: TOSQuantumPrimarySuite { identity.wallet.initialAuthority.suite }
         var publicKeySize: Int { role == .primary ? suite.publicKeySize : role.publicKeySize }
         var signatureSize: Int { role == .primary ? suite.signatureSize : role.signatureSize }
-        var signingPurpose: TOSQuantumPurpose {
-            guard role == .rescue else { return .selfPay }
-            switch suite {
-            case .mlDSA44: return .selfPay
-            case .mlDSA65: return .selfPayV3Rescue
-            case .mlDSA87: return .selfPayV2Rescue
-            }
-        }
+        var signingPurpose: TOSQuantumPurpose { suite.selfPayPurpose(for: role) }
         public let requestBOC: Data
         public let requestHash: Data
         public let signingPublicKey: Data
