@@ -108,7 +108,7 @@ def main():
         key = bytes.fromhex(v["primary_key" if role == 1 else "rescue_key"])
         entropy = b"\xa5" * (32 if role == 1 else 16)
         digest = bytes.fromhex(v["probe"]["digest"])
-        for purpose in (4, 5):
+        for purpose in ((4, 5) if role == 1 else (4, 5, 6, 7)):
             signature = ctypes.create_string_buffer(2420 if role == 1 else 7856)
             assert (
                 lib.tos_quantum_sign(
@@ -126,7 +126,7 @@ def main():
                 == 0
             )
             assert verify(role, purpose, key, digest, signature.raw)
-            for other in (1, 2, 3, 9 - purpose):
+            for other in set(range(1, 8)) - {purpose}:
                 assert not verify(role, other, key, digest, signature.raw)
             corrupted = bytes([signature.raw[0] ^ 1]) + signature.raw[1:]
             assert not verify(role, purpose, key, digest, corrupted)

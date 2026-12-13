@@ -285,3 +285,7 @@ test_tklocalize: test_project_scheme
 test_tkchart: SCHEME=TKChart
 test_tkchart: TEST_ONLY=TKChartTests
 test_tkchart: test_project_scheme
+
+.PHONY: test_quantum_self_pay_native
+test_quantum_self_pay_native:
+	python3 scripts/test_quantum_self_pay_native.py --output build/quantum-self-pay-native
