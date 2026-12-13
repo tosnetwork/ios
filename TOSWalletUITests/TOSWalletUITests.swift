@@ -94,7 +94,9 @@ final class TOSWalletUITests: XCTestCase {
             || name.contains("testDepositFromOrdinaryWalletOnIsolatedChain")
             || name.contains("testSavedPrivacyDepositReceiptAfterRestart"))
             && environment["TOS_PRIVACY_UI_USE_EXISTING_WALLET"] == "1"
-        app.launchEnvironment["TOS_UI_TEST_RESET"] = preservePrivacyWallet ? "0" : "1"
+        let preservePaymentWallet = name.contains("testIsolatedV2FirstPaymentToCLIAccount")
+            && environment["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-existing"
+        app.launchEnvironment["TOS_UI_TEST_RESET"] = (preservePrivacyWallet || preservePaymentWallet) ? "0" : "1"
         app.launchEnvironment["TOS_RPC_URL"] = rpcURL
         app.launchEnvironment["TOS_UI_TEST_SEND_RECIPIENT"] = "Ef8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAU"
         app.launchEnvironment["TOS_UI_TEST_SEND_COMMENT"] = "TOS automated transfer"
@@ -403,7 +405,8 @@ final class TOSWalletUITests: XCTestCase {
 
     func testIsolatedV2FirstPaymentToCLIAccount() throws {
         let env = ProcessInfo.processInfo.environment
-        guard env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-once",
+        let reuse = env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-existing"
+        guard (reuse || env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-once"),
               env["TOS_UI_RPC_URL"] == "http://127.0.0.1:18092",
               env["TOS_QUANTUM_GLOBAL_ID"] == "42",
               env["TOS_QUANTUM_ROOT_HASH"] == "737fd9a52d69f81250a1845edbb9a962faaa7559ef512366487ddb87fcb79c09",
@@ -413,9 +416,24 @@ final class TOSWalletUITests: XCTestCase {
         let sender = "0:ceaa897adfa9658c29c8bd3e9d08dc9edde78a8d1bc74a72c3440a4c34f73627"
         let recipient = "0:fed6dfea7b0dc9891ce32bdb1abc4cdf2e8a6054a1bd81f1b8623f6d03ebc7ce"
         let phrase = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
-        openVersionedAccountRecovery(phrase, suite: "ML-DSA-87 (V2)")
-        confirmQuantumRestoreAccount(expectedAddress: sender)
-        completeImportedWalletToHome()
+        if reuse {
+            assertNativeWalletHome()
+            app.descendants(matching: .any)["Receive"].tap()
+            let address = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[A-Za-z0-9_-]{48}")).firstMatch
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            let encoded = address.label.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            let bytes = try XCTUnwrap(Data(base64Encoded: encoded))
+            XCTAssertEqual(bytes.count, 36)
+            XCTAssertEqual(bytes[1], 0)
+            XCTAssertEqual("0:" + bytes[2..<34].map { String(format: "%02x", $0) }.joined(), sender)
+            app.terminate()
+            app.launch()
+            assertNativeWalletHome()
+        } else {
+            openVersionedAccountRecovery(phrase, suite: "ML-DSA-87 (V2)")
+            confirmQuantumRestoreAccount(expectedAddress: sender)
+            completeImportedWalletToHome()
+        }
 
         let coin = app.collectionViews["wallet.balance.list"].cells.containing(.staticText, identifier: "TOS").firstMatch
         XCTAssertTrue(coin.waitForExistence(timeout: 20))
