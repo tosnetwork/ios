@@ -117,7 +117,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
         stack.addArrangedSubview(button)
     }
 
-    private func perform(_ progress: String, body: @escaping @MainActor () async throws -> Void) {
+    private func runControlOperation(_ progress: String, body: @escaping @MainActor () async throws -> Void) {
         guard operation == nil else { return }
         status.text = progress
         operation = Task { @MainActor [weak self] in
@@ -138,7 +138,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
     }
 
     private func prepare(_ action: TOSQuantumControlAction) {
-        perform("Verifying the installed wallet and its current RESCUE authority…") { [self] in
+        runControlOperation("Verifying the installed wallet and its current RESCUE authority…") { [self] in
             let result = try await coordinator.prepareControl(wallet: wallet, action: action)
             try Task.checkCancellation()
             prepared = result
@@ -161,7 +161,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
     }
 
     private func prepareMigration(useOriginal: Bool, policy: TOSQuantumPolicy) {
-        perform("Verifying the current authority and replacement keys…") { [self] in
+        runControlOperation("Verifying the current authority and replacement keys…") { [self] in
             let current = try await coordinator.currentControlAuthority(wallet: wallet)
             try Task.checkCancellation()
             let keys = useOriginal ? identity.wallet.initialAuthority : current
@@ -181,7 +181,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
 
     private func sign() {
         guard let prepared, quote == nil else { return }
-        perform("Waiting for authentication…") { [self] in
+        runControlOperation("Waiting for authentication…") { [self] in
             guard await authenticate() else {
                 try Task.checkCancellation()
                 status.text = "Authentication cancelled."
@@ -202,7 +202,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
     }
 
     private func resumeSigned() {
-        perform("Checking the saved signed control…") { [self] in
+        runControlOperation("Checking the saved signed control…") { [self] in
             guard await authenticate() else {
                 try Task.checkCancellation()
                 status.text = "Authentication cancelled."
@@ -227,7 +227,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Submit control", style: .destructive) { [weak self] _ in
             guard let self, self.quote?.operationID == quote.operationID else { return }
-            self.perform("Submitting the signed request…") {
+            self.runControlOperation("Submitting the signed request…") {
                 try Self.requireUnexpired(prepared.expiresAt)
                 try Self.requireUnexpired(quote.expiresAt)
                 // Consume the local confirmation before the first transport attempt.
@@ -247,7 +247,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
     }
 
     private func verify() {
-        perform("Verifying the control transaction and wallet state…") { [self] in
+        runControlOperation("Verifying the control transaction and wallet state…") { [self] in
             let outcome = try await coordinator.controlOutcome(wallet: wallet)
             try Task.checkCancellation()
             switch outcome {
