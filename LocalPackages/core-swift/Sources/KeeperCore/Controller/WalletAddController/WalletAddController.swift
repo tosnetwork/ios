@@ -41,6 +41,7 @@ public final class WalletAddController {
         passcode: String,
         mnemonicWords: [String],
         quantumProfile: TOSQuantumNetworkProfile? = nil,
+        suite: TOSQuantumPrimarySuite = .mlDSA44,
         setupSettings: WalletSetupSettings = WalletSetupSettings(),
         onEnrollment: (UUID) -> Void = { _ in }
     ) async throws {
@@ -54,7 +55,7 @@ public final class WalletAddController {
                 identity: WalletIdentity(network: .mainnet, kind: .Quantum(record.identity), networkGlobalId: profile.globalID),
                 metaData: metaData, setupSettings: setupSettings, batterySettings: BatterySettings())
         }
-        try await TOSQuantumWalletCreation().create(words: mnemonic.mnemonicWords, profile: profile,
+        try await TOSQuantumWalletCreation().create(words: mnemonic.mnemonicWords, profile: profile, suite: suite,
             saveMnemonic: { record in
                 try await self.mnemonicsRepository.saveMnemonic(mnemonic, wallet: wallet(record), password: passcode)
                 onEnrollment(record.id)
@@ -68,6 +69,7 @@ public final class WalletAddController {
         passcode: String,
         mnemonicWords: [String],
         profile: TOSQuantumNetworkProfile,
+        suite: TOSQuantumPrimarySuite = .mlDSA44,
         setupSettings: WalletSetupSettings = WalletSetupSettings(),
         onEnrollment: (UUID) -> Void = { _ in }
     ) async throws {
@@ -81,7 +83,7 @@ public final class WalletAddController {
                 identity: WalletIdentity(network: .mainnet, kind: .Quantum(record.identity), networkGlobalId: profile.globalID),
                 metaData: metaData, setupSettings: setupSettings, batterySettings: BatterySettings())
         }
-        try await TOSQuantumWalletCreation().restore(words: mnemonic.mnemonicWords, profile: profile,
+        try await TOSQuantumWalletCreation().restore(words: mnemonic.mnemonicWords, profile: profile, suite: suite,
             existing: { identity in
                 let matches = try self.walletsStore.registeredWallets().filter { wallet in
                     guard case .Quantum(let current) = wallet.identity.kind else { return false }
@@ -131,6 +133,7 @@ public final class WalletAddController {
 
     /// Restore the file's original identity as recovery-only; never fabricate a creation enrollment.
     public struct QuantumBackupPreview {
+        public let suite: TOSQuantumPrimarySuite
         public let address: String
         public let containsPrimary: Bool
         public let containsRescue: Bool
@@ -151,7 +154,8 @@ public final class WalletAddController {
                 continuation.resume(with: Result {
                     let inspection = try TOSQuantumBackupInspection(encrypted: encrypted, password: password,
                         profile: profile, expectedNamespace: expectedNamespace)
-                    return QuantumBackupPreview(address: inspection.identity.birth.address.toRaw(),
+                    return QuantumBackupPreview(suite: inspection.identity.birth.wallet.initialAuthority.suite,
+                        address: inspection.identity.birth.address.toRaw(),
                         containsPrimary: inspection.roles.contains { $0.role == .primary },
                         containsRescue: inspection.roles.contains { $0.role == .rescue })
                 })
@@ -260,8 +264,8 @@ public final class WalletAddController {
 
     /// Acquire and verify one fresh network proof before the onboarding flow
     /// asks the user to reveal a recovery phrase. No wallet state is created.
-    public func preflightQuantumNetwork(profile: TOSQuantumNetworkProfile) async throws {
-        try await TOSQuantumWalletCreation.preflight(profile: profile)
+    public func preflightQuantumNetwork(profile: TOSQuantumNetworkProfile, suite: TOSQuantumPrimarySuite = .mlDSA44) async throws {
+        try await TOSQuantumWalletCreation.preflight(profile: profile, suite: suite)
     }
 
     public func pendingQuantumEnrollments() throws -> [TOSQuantumCreationRecord.Entry] {

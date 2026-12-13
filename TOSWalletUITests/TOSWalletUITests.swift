@@ -744,7 +744,7 @@ final class TOSWalletUITests: XCTestCase {
             }
             let network = app.alerts["Confirm Recovery Network"]
             XCTAssertTrue(network.waitForExistence(timeout: 10))
-            network.buttons["Use This Network"].tap()
+            network.buttons["ML-DSA-44 (V1)"].tap()
             completeImportedWalletToHome()
         } else {
             app.terminate()
@@ -1217,6 +1217,39 @@ final class TOSWalletUITests: XCTestCase {
         retainScreenshot(named: "Quantum address retained after relaunch")
     }
 
+    func testQuantumV3MnemonicRestoreRetainsCreatedAddress() throws {
+        try assertVersionedMnemonicRoundTrip(suite: "ML-DSA-65 (V3)")
+    }
+
+    func testQuantumV2MnemonicRestoreRetainsCreatedAddress() throws {
+        try assertVersionedMnemonicRoundTrip(suite: "ML-DSA-87 (V2)")
+    }
+
+    private func assertVersionedMnemonicRoundTrip(suite: String) throws {
+        try configureLiveQuantumTestNetwork()
+        let phrase = createQuantumWalletWithConfirmedBackupToHome(suite: suite)
+        app.descendants(matching: .any)["Receive"].tap()
+        let address = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[A-Za-z0-9_-]{48}")).firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        let originalAddress = address.label
+        launchRecoveryPhraseImport(phrase: phrase, configureQuantumNetwork: true)
+        app.descendants(matching: .any)["mnemonic.continue"].tap()
+        let format = app.alerts["Recovery Phrase Format"]
+        if format.waitForExistence(timeout: 1) {
+            format.buttons["Restore Quantum Wallet"].tap()
+        } else {
+            let quantum = app.alerts["Restore TOS Wallet"].buttons["Quantum Wallet"]
+            XCTAssertTrue(quantum.waitForExistence(timeout: 10))
+            quantum.tap()
+        }
+        let version = app.alerts["Confirm Recovery Network"].buttons[suite]
+        XCTAssertTrue(version.waitForExistence(timeout: 10))
+        version.tap()
+        completeImportedWalletToHome()
+        app.descendants(matching: .any)["Receive"].tap()
+        XCTAssertTrue(app.staticTexts[originalAddress].waitForExistence(timeout: 10))
+    }
+
     func testExistingQuantumWalletSurvivesRejectedAndCancelledRecovery() throws {
         let pastePermission = addUIInterruptionMonitor(withDescription: "Allow public recovery test clipboard") { alert in
             for title in ["Allow Paste", "ペーストを許可"] {
@@ -1277,6 +1310,9 @@ final class TOSWalletUITests: XCTestCase {
                 format.buttons["Restore Quantum Wallet"].tap()
                 let network = app.alerts["Confirm Recovery Network"]
                 XCTAssertTrue(network.waitForExistence(timeout: 10))
+                for version in ["ML-DSA-44 (V1)", "ML-DSA-65 (V3)", "ML-DSA-87 (V2)"] {
+                    XCTAssertTrue(network.buttons[version].exists)
+                }
                 network.buttons["Cancel"].tap()
             }
             XCTAssertTrue(app.textFields["mnemonic.input.0"].exists)
@@ -1364,7 +1400,7 @@ final class TOSWalletUITests: XCTestCase {
                 editRoot(wrongRoot)
                 XCTAssertTrue(network.waitForExistence(timeout: 10))
                 XCTAssertTrue(network.staticTexts.allElementsBoundByIndex.map(\.label).joined().contains(wrongRoot))
-                network.buttons["Use This Network"].tap()
+                network.buttons["ML-DSA-44 (V1)"].tap()
                 let failure = app.alerts["TOS Node Unavailable"]
                 XCTAssertTrue(failure.waitForExistence(timeout: 30))
                 XCTAssertFalse(app.staticTexts["Customize your Wallet"].exists)
@@ -1444,7 +1480,7 @@ final class TOSWalletUITests: XCTestCase {
         for key in ["TOS_QUANTUM_GLOBAL_ID", "TOS_QUANTUM_ROOT_HASH", "TOS_QUANTUM_FILE_HASH"] {
             XCTAssertTrue(confirmation.contains(try XCTUnwrap(ProcessInfo.processInfo.environment[key])))
         }
-        network.buttons["Use This Network"].tap()
+        network.buttons["ML-DSA-44 (V1)"].tap()
         completeImportedWalletToHome()
         app.descendants(matching: .any)["Receive"].tap()
         XCTAssertTrue(app.staticTexts[originalAddress].waitForExistence(timeout: 10))
@@ -1774,6 +1810,23 @@ final class TOSWalletUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["Create New Wallet"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Import Existing Wallet"].exists)
+    }
+
+    func testQuantumCreationShowsDefaultAndAllowsChangingVersionBeforeBackup() {
+        openCreatePasscode()
+        enterPasscode("1234")
+        XCTAssertTrue(app.staticTexts["Re-enter passcode"].waitForExistence(timeout: 5))
+        enterPasscode("1234")
+        let algorithm = app.buttons["quantum.creation.algorithm"]
+        XCTAssertTrue(algorithm.waitForExistence(timeout: 30))
+        for title in ["ML-DSA-44 (V1)", "ML-DSA-65 (V3)", "ML-DSA-87 (V2)"] {
+            if title != "ML-DSA-44 (V1)" {
+                algorithm.tap()
+                app.buttons[title].tap()
+            }
+            let details = app.textViews.matching(NSPredicate(format: "value BEGINSWITH %@", title))
+            XCTAssertTrue(details.firstMatch.exists)
+        }
     }
 
     func testRecoveryPhraseBackupRejectsWrongWordAndCompletesWithExactWords() {
@@ -2921,7 +2974,7 @@ final class TOSWalletUITests: XCTestCase {
     }
 
     @discardableResult
-    private func createQuantumWalletWithConfirmedBackupToHome() -> String {
+    private func createQuantumWalletWithConfirmedBackupToHome(suite: String? = nil) -> String {
         openCreatePasscode()
         enterPasscode("1234")
         XCTAssertTrue(app.staticTexts["Re-enter passcode"].waitForExistence(timeout: 5))
@@ -2939,6 +2992,10 @@ final class TOSWalletUITests: XCTestCase {
             return ""
         }
         XCTAssertTrue(next.exists)
+        if let suite {
+            app.buttons["quantum.creation.algorithm"].tap()
+            app.buttons[suite].tap()
+        }
         XCTAssertFalse(app.descendants(matching: .any)["Later"].exists,
                        "Quantum creation requires a confirmed recovery backup")
         next.tap()
