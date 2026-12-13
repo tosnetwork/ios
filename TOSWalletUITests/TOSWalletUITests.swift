@@ -1232,6 +1232,34 @@ final class TOSWalletUITests: XCTestCase {
         let address = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[A-Za-z0-9_-]{48}")).firstMatch
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         let originalAddress = address.label
+        restoreQuantumMnemonicToReceive(phrase, suite: suite)
+        XCTAssertTrue(app.staticTexts[originalAddress].waitForExistence(timeout: 10))
+    }
+
+    func testOfficialMnemonicRestoresThreeDistinctFixtureAddresses() throws {
+        guard ProcessInfo.processInfo.environment["TOS_QUANTUM_GLOBAL_ID"] == "42" else {
+            throw XCTSkip("Requires the isolated global-ID-42 network with the official 0x42 namespace")
+        }
+        // Public tosctl restore vectors. All three wallets use the same phrase.
+        let phrase = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
+        let cases = [
+            ("ML-DSA-44 (V1)", "5376c8465ebe31309687e72a7f8e3abdd5e1092ae9943dabd920c233da08f449"),
+            ("ML-DSA-65 (V3)", "df60764f12b2cc96b276f7bda0781eba5e09cba83f372d6535c8f05e42eddb27"),
+            ("ML-DSA-87 (V2)", "ceaa897adfa9658c29c8bd3e9d08dc9edde78a8d1bc74a72c3440a4c34f73627"),
+        ]
+        for (suite, hash) in cases {
+            restoreQuantumMnemonicToReceive(phrase, suite: suite)
+            let address = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[A-Za-z0-9_-]{48}")).firstMatch
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            let base64 = address.label.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            let bytes = try XCTUnwrap(Data(base64Encoded: base64))
+            XCTAssertEqual(bytes.count, 36)
+            XCTAssertEqual(bytes[1], 0, suite)
+            XCTAssertEqual(bytes[2..<34].map { String(format: "%02x", $0) }.joined(), hash, suite)
+        }
+    }
+
+    private func restoreQuantumMnemonicToReceive(_ phrase: String, suite: String) {
         launchRecoveryPhraseImport(phrase: phrase, configureQuantumNetwork: true)
         app.descendants(matching: .any)["mnemonic.continue"].tap()
         let format = app.alerts["Recovery Phrase Format"]
@@ -1247,7 +1275,6 @@ final class TOSWalletUITests: XCTestCase {
         version.tap()
         completeImportedWalletToHome()
         app.descendants(matching: .any)["Receive"].tap()
-        XCTAssertTrue(app.staticTexts[originalAddress].waitForExistence(timeout: 10))
     }
 
     func testExistingQuantumWalletSurvivesRejectedAndCancelledRecovery() throws {
