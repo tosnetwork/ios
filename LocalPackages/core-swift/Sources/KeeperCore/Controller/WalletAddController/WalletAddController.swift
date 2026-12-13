@@ -71,7 +71,7 @@ public final class WalletAddController {
         profile: TOSQuantumNetworkProfile,
         suite: TOSQuantumPrimarySuite = .mlDSA44,
         accountID: UInt32? = 0,
-        expectedAddress: Address? = nil,
+        expectedAddress: TonSwift.Address? = nil,
         setupSettings: WalletSetupSettings = WalletSetupSettings(),
         onEnrollment: (UUID) -> Void = { _ in }
     ) async throws {
