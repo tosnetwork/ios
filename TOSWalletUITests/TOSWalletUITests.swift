@@ -1432,7 +1432,8 @@ final class TOSWalletUITests: XCTestCase {
         let expected = app.textFields["quantum.restore.account.address"]
         XCTAssertEqual(expected.value as? String, "0:5376c8465ebe31309687e72a7f8e3abdd5e1092ae9943dabd920c233da08f449")
         expected.tap()
-        expected.buttons["Clear text"].tap()
+        expected.typeKey("a", modifierFlags: .command)
+        expected.typeText(XCUIKeyboardKey.delete.rawValue)
         selection.buttons["Unknown"].tap()
         let confirm = app.buttons["quantum.restore.account.continue"]
         XCTAssertFalse(confirm.isEnabled)
