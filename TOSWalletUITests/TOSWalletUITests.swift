@@ -466,8 +466,8 @@ final class TOSWalletUITests: XCTestCase {
         let details = app.staticTexts["quantum.payment.details"]
         let status = app.staticTexts["quantum.payment.status"]
         if rescue {
-            XCTAssertEqual(try rpcBalance(address: sender), 3_994_187_221)
-            XCTAssertEqual(try rpcBalance(address: recipient), 1_000_000_000)
+            XCTAssertEqual(try rpcBalance(address: sender, endpoint: env["TOS_UI_RPC_URL"]), 3_994_187_221)
+            XCTAssertEqual(try rpcBalance(address: recipient, endpoint: env["TOS_UI_RPC_URL"]), 1_000_000_000)
             tapAction("verify")
             let prior = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Transaction: 31b8391967a451a36f47f610c4c2e3f11d3afae7c4a18ad1fbda460c6a8dfe20"), object: details)
             XCTAssertEqual(XCTWaiter.wait(for: [prior], timeout: 60), .completed)
@@ -4005,8 +4005,8 @@ final class TOSWalletUITests: XCTestCase {
         }
     }
 
-    private func rpcBalance(address: String) throws -> UInt64 {
-        let endpoint = ProcessInfo.processInfo.environment["TOS_LIVE_RPC_URL"] ?? "http://127.0.0.1:18545"
+    private func rpcBalance(address: String, endpoint: String? = nil) throws -> UInt64 {
+        let endpoint = endpoint ?? ProcessInfo.processInfo.environment["TOS_LIVE_RPC_URL"] ?? "http://127.0.0.1:18545"
         let url = try XCTUnwrap(URL(string: endpoint + "/jsonRPC"))
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
