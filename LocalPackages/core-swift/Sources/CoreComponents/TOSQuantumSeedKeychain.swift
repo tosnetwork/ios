@@ -192,17 +192,30 @@ public final class TOSQuantumSeedKeychain {
         return try body(record)
     }
 
-    /// Resolves actual account/generation under protected access and binds the complete expected key.
+    /// Derives the selected role key using the account and generation in its protected record.
+    public func registeredPublicKey(id: UUID, role: TOSQuantumRole, network: Data, globalID: Int32,
+                                    suite: TOSQuantumPrimarySuite) throws -> Data {
+        try withRegisteredSeed(id: id, role: role, network: network, globalID: globalID, suite: suite) {
+            try TOSQuantumSigner.publicKey(role: role, suite: suite, seed: $0)
+        }
+    }
     public func signRegistered(id: UUID, role: TOSQuantumRole, network: Data, globalID: Int32, suite: TOSQuantumPrimarySuite = .mlDSA44,
                                expectedPublicKey: Data, purpose: TOSQuantumPurpose, digest: Data) throws -> Data {
+        try withRegisteredSeed(id: id, role: role, network: network, globalID: globalID, suite: suite) {
+            try TOSQuantumSigner.sign(role: role, suite: suite, purpose: purpose, seed: $0,
+                expectedPublicKey: expectedPublicKey, digest: digest)
+        }
+    }
+
+    private func withRegisteredSeed<T>(id: UUID, role: TOSQuantumRole, network: Data, globalID: Int32,
+                                       suite: TOSQuantumPrimarySuite, body: (Data) throws -> T) throws -> T {
         lock.lock(); defer { lock.unlock() }
         return try withRecordLocked(id: id, role: role) { record in
             let context = try Self.registeredContext(record: record, id: id, role: role, network: network, globalID: globalID)
             guard context.suite == suite else { throw TOSPQError.keyBinding }
             var seed = try Self.seed(record: record, id: id, role: role, context: context)
             defer { seed.resetBytes(in: 0..<seed.count) }
-            return try TOSQuantumSigner.sign(role: role, suite: context.suite, purpose: purpose, seed: seed,
-                expectedPublicKey: expectedPublicKey, digest: digest)
+            return try body(seed)
         }
     }
     /// Internal export primitive; service must validate birth/snapshot before and after export.

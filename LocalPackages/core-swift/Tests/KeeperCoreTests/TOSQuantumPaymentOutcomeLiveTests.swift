@@ -82,7 +82,9 @@ final class TOSQuantumPaymentOutcomeLiveTests: XCTestCase {
         let service = TOSQuantumPaymentService(reader: accounts, now: { Int64(Date().timeIntervalSince1970) })
         let rpc = try TOSQuantumRPCTransport(endpoint: url)
         let coordinator = TOSQuantumPaymentCoordinator(outbox: outbox, baseDirectory: base,
-            transport: { _ in proof }, signer: { entry, _, _ in
+            transport: { _ in proof }, publicKey: { _, role, context in
+                    try TOSQuantumSigner.publicKey(role: role, suite: context.suite, seed: Data(repeating: 0x11, count: 32))
+                }, signer: { entry, _, _ in
                 try TOSQuantumSigner.sign(role: entry.role, purpose: .selfPay, seed: Data(repeating: 0x11, count: 32),
                     expectedPublicKey: entry.signingPublicKey, digest: entry.requestHash)
             }, broadcaster: { bytes, stopped in

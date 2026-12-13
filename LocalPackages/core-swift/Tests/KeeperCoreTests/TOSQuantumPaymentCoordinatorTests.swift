@@ -7,6 +7,32 @@ import CryptoKit
 @testable import KeeperCore
 
 final class TOSQuantumPaymentCoordinatorTests: XCTestCase {
+    func testMissingOrReplacedCustodyLeavesNoPaymentOrControlReservation() async throws {
+        let f = try Fixture()
+        let payment = try f.payment()
+        let reader = TOSQuantumAccountReader(baseDirectory: f.base, transport: { f.query }, now: { f.clock })
+        let observation = try reader.observeEnrolled(id: f.id, identity: f.identity, profile: f.profile,
+                                                     configIndices: TOSQuantumSelfPayFeeReserve.indices)
+        let control = try TOSQuantumPreparedControl(observation: observation, action: .lockPrimary, now: f.clock)
+        for missing in [true, false] {
+            var roles = [TOSQuantumRole]()
+            let coordinator = f.coordinator { _, role, _ in
+                roles.append(role)
+                if missing { throw TOSPQError.keyBinding }
+                return Data(repeating: 0xff, count: role.publicKeySize)
+            }
+            do { _ = try await coordinator.authorizeAndEstimate(payment); XCTFail("Accepted unavailable PRIMARY") }
+            catch TOSPQError.keyBinding {} catch TOSQuantumControlError.custody {}
+            XCTAssertNil(try f.outbox.pending(identity: f.identity))
+            do { _ = try await coordinator.authorizeAndEstimate(control); XCTFail("Accepted unavailable RESCUE") }
+            catch TOSPQError.keyBinding {} catch TOSQuantumControlError.custody {}
+            XCTAssertNil(try f.outbox.pending(identity: f.identity))
+            XCTAssertEqual(roles, [.primary, .rescue])
+            XCTAssertEqual(f.signs, 0)
+            XCTAssertTrue(f.sends.isEmpty)
+        }
+    }
+
     func testBackupClassificationRequiresFreshBoundObservation() async throws {
         let f = try Fixture()
         let reader = TOSQuantumAccountReader(baseDirectory: f.base, transport: { f.query }, now: { f.clock })
@@ -400,8 +426,10 @@ final class TOSQuantumPaymentCoordinatorTests: XCTestCase {
             }
             return try XCTUnwrap(outbox.pending(identity: identity))
         }
-        func coordinator() -> TOSQuantumPaymentCoordinator {
-            TOSQuantumPaymentCoordinator(outbox: outbox, baseDirectory: base, transport: { _ in self.query }, signer: { entry, id, context in
+        func coordinator(publicKey: @escaping TOSQuantumPaymentCoordinator.PublicKey = { _, role, context in
+            try TOSQuantumSigner.publicKey(role: role, suite: context.suite, seed: Data(repeating: 0x11, count: 32))
+        }) -> TOSQuantumPaymentCoordinator {
+            TOSQuantumPaymentCoordinator(outbox: outbox, baseDirectory: base, transport: { _ in self.query }, publicKey: publicKey, signer: { entry, id, context in
                 XCTAssertEqual(id, self.id); XCTAssertEqual(context.network, self.identity.wallet.initialAuthority.namespace)
                 XCTAssertEqual(try self.outbox.pending(identity: self.identity)?.phase, .signing)
                 self.signs += 1; self.onSign?()

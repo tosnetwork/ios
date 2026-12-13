@@ -70,7 +70,9 @@ final class TOSQuantumRetirementLiveTests: XCTestCase {
             if !mismatch {
                 let prepared = try await TOSQuantumPaymentService(reader: accounts, now: { Int64(Date().timeIntervalSince1970) })
                     .prepare(wallet: wallet, intent: intent, ttl: 20)
-                let payment = TOSQuantumPaymentCoordinator(outbox: store, baseDirectory: base, transport: { _ in proof }, signer: { entry, _, _ in
+                let payment = TOSQuantumPaymentCoordinator(outbox: store, baseDirectory: base, transport: { _ in proof }, publicKey: { _, role, context in
+                    try TOSQuantumSigner.publicKey(role: role, suite: context.suite, seed: Data(repeating: 0x11, count: 32))
+                }, signer: { entry, _, _ in
                     try TOSQuantumSigner.sign(role: .primary, purpose: .selfPay, seed: Data(repeating: 0x11, count: 32),
                         expectedPublicKey: entry.signingPublicKey, digest: entry.requestHash)
                 }, broadcaster: { bytes, stopped in

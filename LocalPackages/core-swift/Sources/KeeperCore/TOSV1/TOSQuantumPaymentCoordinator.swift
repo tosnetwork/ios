@@ -8,6 +8,8 @@ public final class TOSQuantumPaymentCoordinator {
     private let outbox: TOSQuantumOutbox
     private let baseDirectory: URL?
     private let transport: (@escaping () -> Bool) throws -> TOSQuantumProofBridge.Transport
+    internal typealias PublicKey = (UUID, TOSQuantumRole, TOSQuantumSeedKeychain.Context) throws -> Data
+    private let publicKey: PublicKey
     private let signer: (TOSQuantumOutbox.Entry, UUID, TOSQuantumSeedKeychain.Context) throws -> Data
     private let broadcaster: (Data, @escaping () -> Bool) throws -> Void
     private let now: () -> Int64
@@ -19,6 +21,8 @@ public final class TOSQuantumPaymentCoordinator {
             let endpoint = try Self.endpoint()
             let relay = try TOSQuantumProofHTTPTransport(endpoint: endpoint)
             return { try relay.query($0, maximumBytes: $1, isCancelled: cancelled) }
+        }, publicKey: { id, role, context in
+            try custody.registeredPublicKey(id: id, role: role, network: context.network, globalID: context.globalID, suite: context.suite)
         }, signer: { entry, id, context in
             try custody.signRegistered(id: id, role: entry.role, network: context.network, globalID: context.globalID,
                 suite: entry.suite, expectedPublicKey: entry.signingPublicKey,
@@ -30,10 +34,12 @@ public final class TOSQuantumPaymentCoordinator {
     }
     internal init(outbox: TOSQuantumOutbox, baseDirectory: URL? = nil,
                   transport: @escaping (@escaping () -> Bool) throws -> TOSQuantumProofBridge.Transport,
+                  publicKey: @escaping PublicKey,
                   signer: @escaping (TOSQuantumOutbox.Entry, UUID, TOSQuantumSeedKeychain.Context) throws -> Data,
                   broadcaster: @escaping (Data, @escaping () -> Bool) throws -> Void,
                   now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970) }) {
         self.outbox = outbox; self.baseDirectory = baseDirectory; self.transport = transport
+        self.publicKey = publicKey
         self.signer = signer; self.broadcaster = broadcaster; self.now = now
     }
     private static func endpoint() throws -> URL {
@@ -83,6 +89,13 @@ public final class TOSQuantumPaymentCoordinator {
               wallet.identity.networkGlobalId == identity.wallet.initialAuthority.globalID else { throw Error.binding }
         return (id, identity)
     }
+    private func requireSigningKey(_ request: TOSQuantumSelfPayRequest, id: UUID,
+                                   context: TOSQuantumSeedKeychain.Context) throws {
+        guard try publicKey(id, request.role, context) == request.signingPublicKey else {
+            throw TOSQuantumControlError.custody
+        }
+    }
+
     private func pending(id: UUID, identity: TOSQuantumSelfPayIdentity) throws -> TOSQuantumOutbox.Entry? {
         let record = try TOSQuantumCreationRecord.load(id: id, baseDirectory: baseDirectory)
         guard record.id == id, record.identity == identity else { throw Error.binding }
@@ -146,6 +159,8 @@ public final class TOSQuantumPaymentCoordinator {
             let session = try TOSQuantumProofSession(walletID: payment.walletID,
                 locallyProvisionedAnchor: payment.profile.anchor(), baseDirectory: baseDirectory)
             let relay = try transport({ job.isCancelled() })
+            try job.check()
+            try requireSigningKey(payment.request, id: payment.walletID, context: context)
             try job.check()
             let entry = try outbox.reserve(payment: payment, now: now())
             // Once signing can begin, cancellation must retain the authorization.
@@ -333,12 +348,10 @@ extension TOSQuantumPaymentCoordinator {
             let authority = control.currentAuthority
             let context = try TOSQuantumSeedKeychain.Context(network: authority.namespace, globalID: authority.globalID,
                 account: record.account, generation: record.generation, suite: authority.suite)
-            let custody = TOSQuantumSeedKeychain()
-            let rescue = try custody.publicKey(id: id, role: .rescue, context: context)
-            guard rescue == authority.rescueKey else { throw TOSQuantumControlError.custody }
+            try requireSigningKey(control.request, id: id, context: context)
             if case .migrate(let successor) = control.action {
-                guard successor.rescueKey == rescue,
-                      try custody.publicKey(id: id, role: .primary, context: context) == successor.primaryKey else {
+                guard successor.rescueKey == control.request.signingPublicKey,
+                      try publicKey(id, .primary, context) == successor.primaryKey else {
                     throw TOSQuantumControlError.custody
                 }
             }
