@@ -55,7 +55,11 @@ internal enum TOSQuantumSelfPayFeeReserve {
         return (bits, seen.count)
     }
 
-    private static func rounded(_ value: BigUInt) -> BigUInt { (value + 65535) >> 16 }
+    private static func rounded(_ value: BigUInt) throws -> BigUInt {
+        let numerator = value + 65535
+        guard numerator.bitWidth <= 128 else { throw TOSPQError.invalidInput }
+        return numerator >> 16
+    }
 
     static func gas(_ cell: Cell) throws -> BigUInt {
         let s = try cell.beginParse()
@@ -71,7 +75,7 @@ internal enum TOSQuantumSelfPayFeeReserve {
         if tag == 0xde { try s.skip(64) }
         try s.skip(256)
         try s.endParse()
-        return BigUInt(flatPrice) + rounded(BigUInt(limit - min(flatLimit, limit)) * BigUInt(price))
+        return try BigUInt(flatPrice) + rounded(BigUInt(limit - min(flatLimit, limit)) * BigUInt(price))
     }
 
     static func forward(_ cell: Cell, bits: Int, cells: Int) throws -> BigUInt {
@@ -80,7 +84,7 @@ internal enum TOSQuantumSelfPayFeeReserve {
         let lump = try s.loadUint(bits: 64), bitPrice = try s.loadUint(bits: 64), cellPrice = try s.loadUint(bits: 64)
         try s.skip(64)
         try s.endParse()
-        return BigUInt(lump) + rounded(BigUInt(bits) * BigUInt(bitPrice) + BigUInt(cells) * BigUInt(cellPrice))
+        return try BigUInt(lump) + rounded(BigUInt(bits) * BigUInt(bitPrice) + BigUInt(cells) * BigUInt(cellPrice))
     }
 
     // Decode Hashmap 32 StoragePrices in key order. Each valid leaf commits to its
@@ -135,6 +139,6 @@ internal enum TOSQuantumSelfPayFeeReserve {
             let end = min(deadline, index + 1 < periods.count ? periods[index + 1].since : deadline)
             if end > start { total += BigUInt(end - start) * period.rate }
         }
-        return rounded(total)
+        return try rounded(total)
     }
 }

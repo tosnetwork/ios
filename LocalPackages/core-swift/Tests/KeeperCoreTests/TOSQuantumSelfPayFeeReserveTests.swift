@@ -40,6 +40,15 @@ final class TOSQuantumSelfPayFeeReserveTests: XCTestCase {
         XCTAssertThrowsError(try Reserve.gas(prices(1, 2, 3)))
     }
 
+    func testStorageAccumulatorOverflowRefusesTheSchedule() throws {
+        let root = try Builder().store(uint: 3, bits: 2).store(bit: false).store(uint: 32, bits: 6)
+            .store(uint: 0xcc, bits: 8).store(uint: 0, bits: 32).store(uint: UInt64.max, bits: 64)
+            .store(uint: UInt64.max, bits: 64).store(uint: 0, bits: 64).store(uint: 0, bits: 64).endCell()
+        let maximumCounter: UInt64 = (1 << 48) - 1
+        XCTAssertThrowsError(try Reserve.storage(root, bits: maximumCounter, cells: maximumCounter,
+                                                 lastPaid: 1, deadline: UInt32.max))
+    }
+
     func testStorageClipsPeriodsAndRoundsOnce() throws {
         func leaf(_ since: Int, _ rate: Int) throws -> Cell {
             try Builder().store(uint: 0, bits: 2).store(uint: 0xcc, bits: 8).store(uint: since, bits: 32)
