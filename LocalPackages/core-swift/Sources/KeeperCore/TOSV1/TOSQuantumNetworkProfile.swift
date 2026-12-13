@@ -80,18 +80,19 @@ public struct TOSQuantumCreationRecord: Codable {
     public let published: Bool
 
     internal init(id: UUID, profile: TOSQuantumNetworkProfile, identity: TOSQuantumSelfPayIdentity, published: Bool = false) throws {
-        guard identity.wallet.initialAuthority.globalID == profile.globalID, identity.wallet.walletID == 0,
+        guard identity.wallet.initialAuthority.globalID == profile.globalID,
               identity.wallet.initialAuthority.policy == .ready else { throw TOSPQError.keyBinding }
         self.id = id; self.profile = profile; self.identity = identity
-        account = 0; generation = 0; self.published = published
+        account = identity.wallet.walletID; generation = 0; self.published = published
     }
     private enum CodingKeys: String, CodingKey { case id, profile, identity, account, generation, published }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        guard try c.decode(UInt32.self, forKey: .account) == 0,
+        let identity = try c.decode(TOSQuantumSelfPayIdentity.self, forKey: .identity)
+        guard try c.decode(UInt32.self, forKey: .account) == identity.wallet.walletID,
               try c.decode(UInt32.self, forKey: .generation) == 0 else { throw TOSPQError.invalidInput }
         try self.init(id: c.decode(UUID.self, forKey: .id), profile: c.decode(TOSQuantumNetworkProfile.self, forKey: .profile),
-            identity: c.decode(TOSQuantumSelfPayIdentity.self, forKey: .identity),
+            identity: identity,
             published: c.decodeIfPresent(Bool.self, forKey: .published) ?? false)
     }
 

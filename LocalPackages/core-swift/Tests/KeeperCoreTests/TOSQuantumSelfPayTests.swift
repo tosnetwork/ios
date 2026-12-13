@@ -5,11 +5,18 @@ import CoreComponents
 
 final class TOSQuantumSelfPayTests: XCTestCase {
     func testRestoreMatchesTosctlStateInitAndExecuteHashForEverySuite() throws {
+        for (resource, account) in [("tos-self-pay-restore", UInt32(0)), ("tos-self-pay-restore-id42", 42),
+                                    ("tos-self-pay-restore-maxid", UInt32.max)] {
+            try checkRestoreVector(resource: resource, account: account)
+        }
+    }
+
+    private func checkRestoreVector(resource: String, account: UInt32) throws {
         struct Row: Decodable {
             let suite: Int32, version: UInt8
             let primary, rescue, authority, address, code_hash, state_init_boc, request_hash: String
         }
-        let url = try XCTUnwrap(Bundle.module.url(forResource: "tos-self-pay-restore", withExtension: "json"))
+        let url = try XCTUnwrap(Bundle.module.url(forResource: resource, withExtension: "json"))
         let rows = try JSONDecoder().decode([Row].self, from: Data(contentsOf: url))
         XCTAssertEqual(Set(rows.map(\.suite)), Set(TOSQuantumPrimarySuite.allCases.map(\.rawValue)))
         let words = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
@@ -23,9 +30,9 @@ final class TOSQuantumSelfPayTests: XCTestCase {
             XCTAssertEqual(suite.contractVersion, row.version)
             var primaryMaster = master, rescueMaster = master
             var primarySeed = try TOSQuantumKdf.deriveAndWipe(material: .primary(suite), master: &primaryMaster,
-                network: namespace, globalID: 42, account: 0, generation: 0)
+                network: namespace, globalID: 42, account: account, generation: 0)
             var rescueSeed = try TOSQuantumKdf.deriveAndWipe(material: .rescue, master: &rescueMaster,
-                network: namespace, globalID: 42, account: 0, generation: 0)
+                network: namespace, globalID: 42, account: account, generation: 0)
             defer {
                 primarySeed.resetBytes(in: 0..<primarySeed.count)
                 rescueSeed.resetBytes(in: 0..<rescueSeed.count)
@@ -36,7 +43,19 @@ final class TOSQuantumSelfPayTests: XCTestCase {
             XCTAssertEqual(rescue, Data(hex: row.rescue))
             let authority = try TOSQuantumSelfPayAuthority(globalID: 42, namespace: namespace,
                 primaryKey: primary, rescueKey: rescue, suite: suite)
-            let wallet = try TOSQuantumSelfPayWallet(authority: authority)
+            let wallet = try TOSQuantumSelfPayWallet(authority: authority, walletID: account)
+            let profile = try TOSQuantumNetworkProfile(globalID: 42, rootHash: String(repeating: "42", count: 32),
+                                                       fileHash: String(repeating: "11", count: 32))
+            let record = try TOSQuantumCreationRecord(id: UUID(), profile: profile,
+                identity: TOSQuantumSelfPayIdentity(wallet: wallet))
+            let encoded = try JSONEncoder().encode(record)
+            let decoded = try JSONDecoder().decode(TOSQuantumCreationRecord.self, from: encoded)
+            XCTAssertEqual(decoded.account, account)
+            XCTAssertEqual(decoded.identity.wallet.walletID, account)
+            var changed = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            changed["account"] = account ^ 1
+            XCTAssertThrowsError(try JSONDecoder().decode(TOSQuantumCreationRecord.self,
+                from: JSONSerialization.data(withJSONObject: changed)))
             XCTAssertEqual(authority.hash, Data(hex: row.authority))
             XCTAssertEqual(wallet.code.hash(), Data(hex: row.code_hash))
             XCTAssertEqual(wallet.address, try Address.parse(row.address))
@@ -44,7 +63,7 @@ final class TOSQuantumSelfPayTests: XCTestCase {
             XCTAssertEqual(roots.count, 1)
             XCTAssertEqual(roots.first?.hash(), wallet.stateInit.hash())
             let request = try TOSQuantumSelfPayRequest(wallet: wallet.address,
-                state: TOSQuantumSelfPayState(authority: authority), role: .primary, validUntil: 1_900_000_000,
+                state: TOSQuantumSelfPayState(authority: authority, walletID: account), role: .primary, validUntil: 1_900_000_000,
                 action: .execute(Builder().endCell()), provenTime: 1_899_999_900,
                 primaryPolicy: policy(["namespace": String(repeating: "42", count: 32)]))
             XCTAssertEqual(request.digest, Data(hex: row.request_hash))
@@ -103,6 +122,37 @@ final class TOSQuantumSelfPayTests: XCTestCase {
         try Builder().store(uint: 0xa1, bits: 8).store(data: bytes(v, "namespace")).store(uint: 0, bits: 64)
             .store(uint: retired, bits: 16).store(bit: false)
             .store(data: Data(hex: "5e4380aedc95f8cb72de55f7506de0269b47c03ad1d1ed0e5184c332544262c0")).endCell()
+    }
+
+    func testV17ControlRequestsBindPrimarySuiteAndRetirementBit() throws {
+        let namespace = Data(repeating: 17, count: 32), rescue = Data(repeating: 34, count: 32)
+        for suite in [TOSQuantumPrimarySuite.mlDSA65, .mlDSA87] {
+            func authority(_ selected: TOSQuantumPrimarySuite, policy: TOSQuantumPolicy = .ready) throws -> TOSQuantumSelfPayAuthority {
+                try TOSQuantumSelfPayAuthority(globalID: 42, namespace: namespace,
+                    primaryKey: Data(repeating: 1, count: selected.publicKeySize), rescueKey: rescue, policy: policy, suite: selected)
+            }
+            let original = try authority(suite)
+            let wallet = try TOSQuantumSelfPayWallet(authority: original)
+            let state = try TOSQuantumSelfPayState(authority: original)
+            func request(_ action: TOSQuantumSelfPayAction, state: TOSQuantumSelfPayState) throws -> TOSQuantumSelfPayRequest {
+                try TOSQuantumSelfPayRequest(wallet: wallet.address, state: state, role: .rescue,
+                    validUntil: 101, action: action, provenTime: 100)
+            }
+            let lock = try request(.lockPrimary, state: state)
+            let payload = try XCTUnwrap(lock.request.refs.first).beginParse()
+            XCTAssertEqual(try payload.loadUint(bits: 32), 0x4c4f434b)
+            XCTAssertEqual(try payload.loadUint(bits: 8), UInt64(suite.rawValue))
+            XCTAssertThrowsError(try request(.migrate(authority(.mlDSA44, policy: .required)), state: state))
+            let retired = try TOSQuantumSelfPayState(authority: original, retired: UInt16(1) << suite.rawValue)
+            XCTAssertThrowsError(try TOSQuantumSelfPayState(authority: original, retired: 2))
+            XCTAssertThrowsError(try request(.migrate(original), state: retired))
+            XCTAssertNoThrow(try request(.migrate(authority(suite, policy: .required)), state: retired))
+            XCTAssertNoThrow(try request(.execute(Builder().endCell()), state: retired))
+            XCTAssertNoThrow(try request(.configureRequired, state: state))
+            let empty = try TOSQuantumSelfPayAuthority(globalID: 42, namespace: namespace,
+                primaryKey: Data(count: suite.publicKeySize), rescueKey: rescue, suite: suite)
+            XCTAssertThrowsError(try TOSQuantumSelfPayWallet(authority: empty))
+        }
     }
 
     func testReadyMigrationAndPrimaryRequirePolicyWhileRequiredRescueDoesNot() throws {

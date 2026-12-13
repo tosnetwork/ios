@@ -88,6 +88,11 @@ public struct TOSQuantumSelfPayWallet {
     public let address: Address
 
     public init(authority: TOSQuantumSelfPayAuthority, walletID: UInt32 = 0) throws {
+        if authority.suite != .mlDSA44 {
+            guard authority.namespace.contains(where: { $0 != 0 }),
+                  authority.primaryKey.contains(where: { $0 != 0 }),
+                  authority.rescueKey.contains(where: { $0 != 0 }) else { throw TOSPQError.invalidInput }
+        }
         initialAuthority = authority; self.walletID = walletID
         code = try TOSQuantumSelfPayCode.wallet(primary: authority.suite)
         initialData = try TOSQuantumSelfPayState(authority: authority, walletID: walletID).cell

@@ -1,4 +1,5 @@
 import XCTest
+import TonSwift
 import CoreComponents
 @testable import KeeperCore
 
@@ -25,6 +26,25 @@ final class TOSQuantumWalletCreationTests: XCTestCase {
         }
         XCTAssertEqual(cursor, replies.count)
         return (profile, try TOSQuantumSelfPayNetwork(proof: proof, expectedGlobalID: 1, now: now, maximumAge: 300), now)
+    }
+
+    func testExpectedAddressMismatchStopsBeforeCustodyOrWalletLookup() async throws {
+        let (profile, network, timestamp) = try fixture()
+        let phrase = "twice half glass steak version only friend bone addict during joke offer fog punch panel true regular letter topple often afraid hint ready exhibit".components(separatedBy: " ")
+        let unrelated = Address(workchain: 0, hash: Data(repeating: 0x55, count: 32))
+        for account: UInt32? in [0, 42, 137, nil] {
+            let creator = TOSQuantumWalletCreation(network: { _, _ in network },
+                storeRole: { _, _, _, _ in XCTFail("Stored a role"); throw Failure.injected },
+                saveRecord: { _ in XCTFail("Saved enrollment") }, now: { timestamp })
+            do {
+                try await creator.restore(words: phrase, profile: profile, accountID: account, expectedAddress: unrelated,
+                    existing: { _ in XCTFail("Looked up a mismatched wallet"); return nil },
+                    confirmExisting: { _ in XCTFail("Confirmed enrollment") },
+                    saveMnemonic: { _ in XCTFail("Saved mnemonic") }, cleanupMnemonic: { _ in XCTFail("Removed mnemonic") },
+                    publish: { _ in XCTFail("Published wallet") })
+                XCTFail("Accepted a mismatched address")
+            } catch TOSQuantumWalletCreationError.restoreAddressMismatch {}
+        }
     }
 
     func testRestorePolicyFailureStopsBeforeAnySecretStorageOrPublication() async throws {

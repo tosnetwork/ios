@@ -1,11 +1,15 @@
 import Foundation
 import CoreComponents
+import TonSwift
 
 public enum TOSQuantumWalletCreationError: LocalizedError {
     case pendingPhraseIdentityMismatch
+    case restoreAddressMismatch
 
     public var errorDescription: String? {
         switch self {
+        case .restoreAddressMismatch:
+            return "The expected address does not match this phrase, signing suite, network, and subwallet ID. Check your restore settings."
         case .pendingPhraseIdentityMismatch:
             return "The saved recovery phrase does not match this unfinished wallet."
         }
@@ -148,6 +152,7 @@ internal final class TOSQuantumWalletCreation {
     /// before any journal, mnemonic, or keychain write. Existing identities
     /// are checked in place and never rebound to a newly generated UUID.
     func restore(words: [String], profile: TOSQuantumNetworkProfile, suite: TOSQuantumPrimarySuite = .mlDSA44,
+                 accountID: UInt32? = 0, expectedAddress: Address? = nil,
                  existing: (TOSQuantumSelfPayIdentity) throws -> TOSQuantumCreationRecord?,
                  confirmExisting: (TOSQuantumCreationRecord) async throws -> Void,
                  saveMnemonic: (TOSQuantumCreationRecord) async throws -> Void,
@@ -165,11 +170,22 @@ internal final class TOSQuantumWalletCreation {
         try discardUnrecordedCheckpoint(candidateID)
         guard observed.globalID == profile.globalID else { throw TOSPQError.keyBinding }
         try Task.checkCancellation()
-        var (primary, rescue) = try Self.derive(words: words, namespace: observed.namespace, globalID: observed.globalID, suite: suite)
+        guard accountID != nil || expectedAddress != nil else { throw TOSPQError.invalidInput }
+        var matches = [(UInt32, TOSQuantumSelfPayIdentity)]()
+        for candidate in accountID.map({ [$0] }) ?? [0, 42] {
+            var (primary, rescue) = try Self.derive(words: words, namespace: observed.namespace,
+                globalID: observed.globalID, suite: suite, account: candidate)
+            defer { primary.resetBytes(in: 0..<primary.count); rescue.resetBytes(in: 0..<rescue.count) }
+            let identity = try observed.makeIdentity(primaryKey: TOSQuantumSigner.publicKey(primary: suite, seed: primary),
+                rescueKey: TOSQuantumSigner.publicKey(role: .rescue, seed: rescue), walletID: candidate, suite: suite, now: now())
+            if expectedAddress == nil || identity.address == expectedAddress { matches.append((candidate, identity)) }
+        }
+        guard matches.count == 1, let (account, identity) = matches.first else { throw TOSQuantumWalletCreationError.restoreAddressMismatch }
+        let primaryKey = identity.wallet.initialAuthority.primaryKey
+        let rescueKey = identity.wallet.initialAuthority.rescueKey
+        var (primary, rescue) = try Self.derive(words: words, namespace: observed.namespace, globalID: observed.globalID,
+                                               suite: suite, account: account)
         defer { primary.resetBytes(in: 0..<primary.count); rescue.resetBytes(in: 0..<rescue.count) }
-        let primaryKey = try TOSQuantumSigner.publicKey(primary: suite, seed: primary)
-        let rescueKey = try TOSQuantumSigner.publicKey(role: .rescue, seed: rescue)
-        let identity = try observed.makeIdentity(primaryKey: primaryKey, rescueKey: rescueKey, suite: suite, now: now())
         if let prior = try existing(identity) {
             guard prior.profile == profile, prior.identity == identity else { throw TOSPQError.keyBinding }
             let bound = try await resumeNetwork(prior.id, prior.profile)
@@ -192,7 +208,7 @@ internal final class TOSQuantumWalletCreation {
         }
         let record = try TOSQuantumCreationRecord(id: candidateID, profile: profile, identity: identity)
         let context = try TOSQuantumSeedKeychain.Context(network: observed.namespace, globalID: observed.globalID,
-                                                          account: 0, generation: 0, suite: suite)
+                                                          account: account, generation: 0, suite: suite)
         var mnemonicAttempted = false
         var primaryAttempted = false, rescueAttempted = false
         do {
@@ -242,17 +258,17 @@ internal final class TOSQuantumWalletCreation {
         }
     }
 
-    private static func derive(words: [String], namespace: Data, globalID: Int32, suite: TOSQuantumPrimarySuite) throws -> (Data, Data) {
+    private static func derive(words: [String], namespace: Data, globalID: Int32, suite: TOSQuantumPrimarySuite, account: UInt32 = 0) throws -> (Data, Data) {
         var password = Data()
         var master = try TOSQuantumMnemonic.masterAndWipePassword(words: words, password: &password)
         defer { master.resetBytes(in: 0..<master.count) }
         var primaryMaster = master
         defer { primaryMaster.resetBytes(in: 0..<primaryMaster.count) }
         var primary = try TOSQuantumKdf.deriveAndWipe(material: .primary(suite), master: &primaryMaster,
-            network: namespace, globalID: globalID, account: 0, generation: 0)
+            network: namespace, globalID: globalID, account: account, generation: 0)
         do {
             let rescue = try TOSQuantumKdf.deriveAndWipe(material: .rescue, master: &master,
-                network: namespace, globalID: globalID, account: 0, generation: 0)
+                network: namespace, globalID: globalID, account: account, generation: 0)
             return (primary, rescue)
         } catch { primary.resetBytes(in: 0..<primary.count); throw error }
     }
@@ -266,7 +282,7 @@ internal final class TOSQuantumWalletCreation {
         let authority = record.identity.wallet.initialAuthority
         guard authority.globalID == record.profile.globalID else { throw TOSPQError.keyBinding }
         var (primary, rescue) = try derive(words: words, namespace: authority.namespace,
-                                           globalID: authority.globalID, suite: authority.suite)
+                                           globalID: authority.globalID, suite: authority.suite, account: record.account)
         defer { primary.resetBytes(in: 0..<primary.count); rescue.resetBytes(in: 0..<rescue.count) }
         guard try TOSQuantumSigner.publicKey(primary: authority.suite, seed: primary) == authority.primaryKey,
               try TOSQuantumSigner.publicKey(role: .rescue, seed: rescue) == authority.rescueKey else {
@@ -283,7 +299,7 @@ internal final class TOSQuantumWalletCreation {
         guard network.globalID == record.profile.globalID, network.globalID == authority.globalID,
               network.namespace == authority.namespace else { throw TOSPQError.keyBinding }
         try Task.checkCancellation()
-        var (primary, rescue) = try Self.derive(words: words, namespace: authority.namespace, globalID: authority.globalID, suite: authority.suite)
+        var (primary, rescue) = try Self.derive(words: words, namespace: authority.namespace, globalID: authority.globalID, suite: authority.suite, account: record.account)
         defer { primary.resetBytes(in: 0..<primary.count); rescue.resetBytes(in: 0..<rescue.count) }
         guard try TOSQuantumSigner.publicKey(primary: authority.suite, seed: primary) == authority.primaryKey,
               try TOSQuantumSigner.publicKey(role: .rescue, seed: rescue) == authority.rescueKey else { throw TOSPQError.keyBinding }
