@@ -30,6 +30,30 @@ final class TOSQuantumOutboxTests: XCTestCase {
             rootHash: String(repeating: "1", count: 64), fileHash: String(repeating: "2", count: 64)), request, signature)
     }
 
+    func testSignedControlRequiresQuoteAfterRestartAndRetainsExpectedDataHash() throws {
+        let (identity, profile, request, signature) = try input()
+        let outbox = try TOSQuantumOutbox(baseDirectory: directory)
+        let hash = Data(repeating: 0x55, count: 32)
+        XCTAssertThrowsError(try outbox.reserve(identity: identity, profile: profile, request: request,
+                                                deploy: true, controlExpectedDataHash: hash))
+        XCTAssertThrowsError(try outbox.reserve(identity: identity, profile: profile, request: request,
+                                                deploy: false, controlExpectedDataHash: Data()))
+        XCTAssertNil(try outbox.pending(identity: identity))
+        let entry = try outbox.reserve(identity: identity, profile: profile, request: request,
+                                       deploy: false, controlExpectedDataHash: hash)
+        try outbox.signReserved(entry) { _ in signature }
+        let reopened = try TOSQuantumOutbox(baseDirectory: directory)
+        let stored = try XCTUnwrap(reopened.pending(identity: identity))
+        XCTAssertEqual(stored.phase, .signed)
+        XCTAssertEqual(stored.controlExpectedDataHash, hash)
+        XCTAssertEqual(stored.requestHash, request.digest)
+        guard case .lockPrimary? = try TOSQuantumStoredRequest(entry: stored).controlAction else {
+            return XCTFail("The original signed control must survive restart")
+        }
+        XCTAssertThrowsError(try reopened.beginSubmission(stored))
+        XCTAssertEqual(try reopened.pending(identity: identity)?.phase, .signed)
+    }
+
     func testRecoveryIsolationPersistsByBirthAndBlocksExistingAuthorization() throws {
         let (identity, profile, request, _) = try input()
         let outbox = try TOSQuantumOutbox(baseDirectory: directory)

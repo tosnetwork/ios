@@ -54,7 +54,7 @@ struct TOSQuantumBackupInspection {
          expectedNamespace: Data) throws {
         let identity = try TOSQuantumBackupFileIdentity(fields: session.identity, profile: profile,
             expectedNamespace: expectedNamespace)
-        roles = try session.validateSecrets(primary: identity.snapshot.primaryKey, rescue: identity.snapshot.rescueKey)
+        roles = try session.validateSecrets(primary: identity.snapshot.primaryKey, rescue: identity.snapshot.rescueKey, suite: identity.snapshot.suite)
         self.identity = identity
         fields = session.identity
         encryptedDigest = session.encryptedDigest

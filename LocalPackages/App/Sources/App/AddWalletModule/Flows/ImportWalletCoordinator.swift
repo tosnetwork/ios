@@ -1,3 +1,4 @@
+import CoreComponents
 import KeeperCore
 import TKCoordinator
 import TKCore
@@ -13,6 +14,8 @@ final class ImportWalletCoordinator: RouterCoordinator<NavigationControllerRoute
     var didImportWallets: (() -> Void)?
 
     private var mnemonicFormat: WalletMnemonicFormat?
+    private var recoveryAccount: QuantumRestoreAccount?
+    private var recoverySuite: TOSQuantumPrimarySuite?
     private var importsQuantumWallet = false
     private var quantumRecoveryProfile: TOSQuantumNetworkProfile?
     private weak var recoveryPhraseInputViewController: TKInputRecoveryPhraseViewController?
@@ -91,6 +94,8 @@ private extension ImportWalletCoordinator {
     }
 
     func chooseMnemonicFormat(phrase: [String], completion: @escaping () -> Void) {
+        recoveryAccount = nil
+        recoverySuite = nil
         let formats = WalletMnemonicFormat.validFormats(words: phrase)
         if formats == [.tos] {
             mnemonicFormat = .tos
@@ -150,14 +155,25 @@ private extension ImportWalletCoordinator {
             return
         }
 
-        let message = "This phrase will be restored on the network below. It must match the profile shown when you backed up the wallet. If these values differ, cancel and configure the matching trusted profile first.\n\nGlobal ID: \(profile.globalID)\nZerostate root hash: \(profile.rootHash)\nZerostate file hash: \(profile.fileHash)"
+        let message = "Choose the algorithm and contract version recorded with your backup. The same phrase produces a different address for each version. Confirm that the network matches your backup before choosing a version.\n\nGlobal ID: \(profile.globalID)\nZerostate root hash: \(profile.rootHash)\nZerostate file hash: \(profile.fileHash)"
         let alert = UIAlertController(title: "Confirm Recovery Network", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Use This Network", style: .default) { [weak self] _ in
-            guard let self else { completion(); return }
-            self.preflightQuantumRecovery(phrase: phrase, profile: profile, completion: completion)
-        })
+        for suite in TOSQuantumPrimarySuite.allCases {
+            alert.addAction(UIAlertAction(title: suite.walletTitle, style: .default) { [weak self] _ in
+                guard let self else { completion(); return }
+                completion()
+                let account = QuantumRestoreAccountViewController(suite: suite)
+                account.didConfirm = { [weak self] selected in
+                    guard let self else { return }
+                    self.recoverySuite = suite
+                    self.recoveryAccount = selected
+                    self.preflightQuantumRecovery(phrase: phrase, profile: profile, completion: {})
+                }
+                self.router.rootViewController.present(UINavigationController(rootViewController: account), animated: true)
+            })
+        }
         alert.addAction(UIAlertAction(title: "Change Trusted Network", style: .default) { [weak self] _ in
-            guard let self else { completion(); return }
+            completion()
+            guard let self else { return }
             TOSRPCNodeEditor.present(from: self.router.rootViewController) { [weak self] in
                 self?.confirmQuantumRecoveryNetwork(phrase: phrase, completion: {})
             }
@@ -167,6 +183,7 @@ private extension ImportWalletCoordinator {
     }
 
     func preflightQuantumRecovery(phrase: [String], profile: TOSQuantumNetworkProfile, completion: @escaping () -> Void) {
+        guard let suite = recoverySuite else { completion(); return }
         recoveryPhraseInputViewController?.clearRecoveryPhraseInput()
         let progress = UIAlertController(title: "Verifying Trusted Network",
             message: "Checking a fresh proof against this profile before continuing wallet recovery.",
@@ -175,7 +192,7 @@ private extension ImportWalletCoordinator {
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.walletsUpdateAssembly.walletAddController().preflightQuantumNetwork(profile: profile)
+                try await self.walletsUpdateAssembly.walletAddController().preflightQuantumNetwork(profile: profile, suite: suite)
                 await MainActor.run {
                     progress.dismiss(animated: false) {
                         self.mnemonicFormat = .tos
@@ -327,11 +344,18 @@ private extension ImportWalletCoordinator {
                     await MainActor.run {
                         output?.resetSubmission()
                         let alert = UIAlertController(title: "Wallet import failed", message: error.localizedDescription, preferredStyle: .alert)
-                        alert.addAction(UIAlertAction(title: "Configure TOS Node", style: .default) { _ in
-                            DispatchQueue.main.async {
-                                TOSRPCNodeEditor.present(from: self.router.rootViewController, onSaved: {})
-                            }
-                        })
+                        if case TOSQuantumWalletCreationError.restoreAddressMismatch = error, let suite = self.recoverySuite {
+                            let coordinator = self
+                            alert.addAction(UIAlertAction(title: "Review account ID", style: .default) { _ in
+                                coordinator.presentRecoveryAccountReview(suite: suite)
+                            })
+                        } else {
+                            alert.addAction(UIAlertAction(title: "Configure TOS Node", style: .default) { _ in
+                                DispatchQueue.main.async {
+                                    TOSRPCNodeEditor.present(from: self.router.rootViewController, onSaved: {})
+                                }
+                            })
+                        }
                         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
                         self.router.rootViewController.present(alert, animated: true)
                     }
@@ -341,6 +365,15 @@ private extension ImportWalletCoordinator {
 
         module.view.setupBackButton()
         router.push(viewController: module.view, animated: animated)
+    }
+
+    @MainActor
+    private func presentRecoveryAccountReview(suite: TOSQuantumPrimarySuite) {
+        let screen = QuantumRestoreAccountViewController(suite: suite, initial: recoveryAccount)
+        screen.didConfirm = { [weak self] account in
+            self?.recoveryAccount = account
+        }
+        router.rootViewController.present(UINavigationController(rootViewController: screen), animated: true)
     }
 
     func importWallet(
@@ -358,7 +391,7 @@ private extension ImportWalletCoordinator {
             icon: model.icon
         )
         if mnemonicFormat == .tos, importsQuantumWallet {
-            guard let profile = quantumRecoveryProfile else {
+            guard let profile = quantumRecoveryProfile, let suite = recoverySuite, let account = recoveryAccount else {
                 throw NSError(
                     domain: "TOSQuantumRecovery",
                     code: 1,
@@ -369,7 +402,8 @@ private extension ImportWalletCoordinator {
                 metaData: metaData,
                 passcode: passcode,
                 mnemonicWords: phrase,
-                profile: profile
+                profile: profile,
+                suite: suite, accountID: account.id, expectedAddress: account.expectedAddress
             )
             return
         }

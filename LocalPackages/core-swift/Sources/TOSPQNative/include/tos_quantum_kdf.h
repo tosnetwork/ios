@@ -5,7 +5,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Material: 1 primary (32 bytes), 2 rescue (48), 3 fee (48).
+/* Material: 1/5/6 ML-DSA-44/65/87 PRIMARY (32 bytes), 2 rescue (48), 3 fee (48).
  * master is exactly 32 mutable bytes and wiped on every return path.
  * network is 32 readable bytes; tree_id is 32 bytes for fee and NULL otherwise.
  * All buffers must be valid and nonoverlapping. Output is wiped on failure.

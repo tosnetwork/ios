@@ -2,6 +2,24 @@ import XCTest
 @testable import CoreComponents
 
 final class TOSQuantumSignerTests: XCTestCase {
+    func testRejectsCrossProfileAndPrimaryRescuePurposesBeforeKeyBinding() throws {
+        for suite in TOSQuantumPrimarySuite.allCases {
+            for purpose in [TOSQuantumPurpose.selfPayV2Rescue, .selfPayV3Rescue] {
+                XCTAssertThrowsError(try TOSQuantumSigner.sign(role: .primary, suite: suite, purpose: purpose,
+                    seed: Data(count: 32), expectedPublicKey: Data(), digest: Data(count: 32))) { error in
+                    guard case TOSPQError.invalidInput = error else { return XCTFail("Unexpected error: \(error)") }
+                }
+            }
+            for other in TOSQuantumPrimarySuite.allCases where other != suite {
+                XCTAssertThrowsError(try TOSQuantumSigner.sign(role: .rescue, suite: suite,
+                    purpose: other.selfPayPurpose(for: .rescue), seed: Data(count: 48),
+                    expectedPublicKey: Data(), digest: Data(count: 32))) { error in
+                    guard case TOSPQError.invalidInput = error else { return XCTFail("Unexpected error: \(error)") }
+                }
+            }
+        }
+    }
+
     func testBothRolesFiveContextsAndRandomizedSignatures() throws {
         let digest = Data(repeating: 0x33, count: 32)
         for role in [TOSQuantumRole.primary, .rescue] {

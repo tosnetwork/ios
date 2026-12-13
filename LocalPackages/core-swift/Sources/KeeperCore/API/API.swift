@@ -540,15 +540,19 @@ extension API {
             method: "getAccountNfts",
             params: ["address": address.toRaw(), "limit": requestedLimit + requestedOffset]
         )
+        if let rawState = response["index_state"] {
+            guard let state = rawState as? [String: Any], state["complete"] as? Bool == true,
+                  state["ownership_complete"] == nil || state["ownership_complete"] as? Bool == true
+            else { throw TOSRPCClient.Error.invalidResponse }
+        }
         guard let entries = response["nfts"] as? [[String: Any]] else {
             throw TOSRPCClient.Error.invalidResponse
         }
         var result = [NFT]()
         for entry in entries.dropFirst(requestedOffset) {
-            guard result.count < requestedLimit,
-                  let raw = entry["nft_item"] as? String,
-                  let nft = try? await tosNFT(raw)
-            else { continue }
+            guard result.count < requestedLimit else { break }
+            guard let raw = entry["nft_item"] as? String else { throw TOSRPCClient.Error.invalidResponse }
+            let nft = try await tosNFT(raw)
             if let collectionAddress, nft.collection?.address != collectionAddress { continue }
             result.append(nft)
         }

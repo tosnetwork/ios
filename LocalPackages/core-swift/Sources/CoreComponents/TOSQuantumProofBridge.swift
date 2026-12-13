@@ -5,6 +5,10 @@ import TOSProofVerify
 
 /// Raw proof boundary; the caller must provision a trusted anchor and bind the proven wallet/configuration.
 public enum TOSQuantumProofBridge {
+    public static func supportsSelfPaySimulation(globalVersion: UInt32, walletVersion: UInt32) -> Bool {
+        tos_mobile_supports_self_pay_simulation(globalVersion, walletVersion) == 1
+    }
+
     public struct Material {
         public let kind: UInt32
         public let bytes: Data

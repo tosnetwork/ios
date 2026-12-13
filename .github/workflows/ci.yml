@@ -44,7 +44,7 @@ jobs:
         run: make archive_v1_release
 
       - name: Verify Quantum self-pay native signing domains
-        run: python3 scripts/test_quantum_self_pay_native.py --output build/quantum-self-pay-native
+        run: make test_quantum_self_pay_native
 
       - name: Test app packages
         run: make test_all TEST_DESTINATION="$TEST_DESTINATION"

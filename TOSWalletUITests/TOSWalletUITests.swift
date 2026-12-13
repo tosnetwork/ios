@@ -94,7 +94,11 @@ final class TOSWalletUITests: XCTestCase {
             || name.contains("testDepositFromOrdinaryWalletOnIsolatedChain")
             || name.contains("testSavedPrivacyDepositReceiptAfterRestart"))
             && environment["TOS_PRIVACY_UI_USE_EXISTING_WALLET"] == "1"
-        app.launchEnvironment["TOS_UI_TEST_RESET"] = preservePrivacyWallet ? "0" : "1"
+        let preserveRescueWallet = name.contains("testIsolatedV2RescuePaymentToCLIAccount")
+            && environment["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-rescue-id0-to-id42"
+        let preservePaymentWallet = name.contains("testIsolatedV2FirstPaymentToCLIAccount")
+            && environment["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-existing"
+        app.launchEnvironment["TOS_UI_TEST_RESET"] = (preservePrivacyWallet || preservePaymentWallet || preserveRescueWallet) ? "0" : "1"
         app.launchEnvironment["TOS_RPC_URL"] = rpcURL
         app.launchEnvironment["TOS_UI_TEST_SEND_RECIPIENT"] = "Ef8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAU"
         app.launchEnvironment["TOS_UI_TEST_SEND_COMMENT"] = "TOS automated transfer"
@@ -399,6 +403,119 @@ final class TOSWalletUITests: XCTestCase {
         XCTAssertEqual(try rpcBalance(address: address), funded)
         try assertNoBroadcast()
         retainScreenshot(named: "Quantum home Send retains unconfirmed fee without broadcasting")
+    }
+
+    func testIsolatedV2FirstPaymentToCLIAccount() throws {
+        try isolatedV2Payment(rescue: false)
+    }
+
+    func testIsolatedV2RescuePaymentToCLIAccount() throws {
+        try isolatedV2Payment(rescue: true)
+    }
+
+    private func isolatedV2Payment(rescue: Bool) throws {
+        let env = ProcessInfo.processInfo.environment
+        let reuse = env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-existing"
+        let authorized = rescue
+            ? env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-rescue-id0-to-id42"
+            : reuse || env["TOS_QUANTUM_APP_PAYMENT_CANDIDATE"] == "isolated-v2-id0-to-id42-once"
+        guard authorized,
+              env["TOS_UI_RPC_URL"] == "http://127.0.0.1:18092",
+              env["TOS_QUANTUM_GLOBAL_ID"] == "42",
+              env["TOS_QUANTUM_ROOT_HASH"] == "737fd9a52d69f81250a1845edbb9a962faaa7559ef512366487ddb87fcb79c09",
+              env["TOS_QUANTUM_FILE_HASH"] == "d2556bf39a639cee864c1a20ec3689f9e0e1838758400ef7b347711fa7fa7835" else {
+            throw XCTSkip("Requires the reserved isolated V2 first-deployment payment")
+        }
+        let sender = "0:ceaa897adfa9658c29c8bd3e9d08dc9edde78a8d1bc74a72c3440a4c34f73627"
+        let recipient = "0:fed6dfea7b0dc9891ce32bdb1abc4cdf2e8a6054a1bd81f1b8623f6d03ebc7ce"
+        let phrase = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
+        if reuse || rescue {
+            assertNativeWalletHome()
+            app.descendants(matching: .any)["Receive"].tap()
+            let address = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[A-Za-z0-9_-]{48}")).firstMatch
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            let encoded = address.label.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            let bytes = try XCTUnwrap(Data(base64Encoded: encoded))
+            XCTAssertEqual(bytes.count, 36)
+            XCTAssertEqual(bytes[1], 0)
+            XCTAssertEqual("0:" + bytes[2..<34].map { String(format: "%02x", $0) }.joined(), sender)
+            app.terminate()
+            app.launch()
+            assertNativeWalletHome()
+        } else {
+            openVersionedAccountRecovery(phrase, suite: "ML-DSA-87 (V2)")
+            confirmQuantumRestoreAccount(expectedAddress: sender)
+            completeImportedWalletToHome()
+        }
+
+        let coin = app.collectionViews["wallet.balance.list"].cells.containing(.staticText, identifier: "TOS").firstMatch
+        XCTAssertTrue(coin.waitForExistence(timeout: 20))
+        coin.tap()
+        let payment = app.buttons["quantum.history.payment"]
+        XCTAssertTrue(payment.waitForExistence(timeout: 20))
+        payment.tap()
+
+        func tapAction(_ id: String) {
+            let button = app.buttons["quantum.payment." + id]
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 90), .completed, app.staticTexts["quantum.payment.status"].label)
+            for _ in 0..<6 where !button.isHittable { app.scrollViews["quantum.payment.form"].swipeUp() }
+            XCTAssertTrue(button.isHittable)
+            button.tap()
+        }
+        let details = app.staticTexts["quantum.payment.details"]
+        let status = app.staticTexts["quantum.payment.status"]
+        if rescue {
+            XCTAssertEqual(try rpcBalance(address: sender, endpoint: env["TOS_UI_RPC_URL"]), 3_994_187_221)
+            XCTAssertEqual(try rpcBalance(address: recipient, endpoint: env["TOS_UI_RPC_URL"]), 1_000_000_000)
+            tapAction("verify")
+            let prior = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Transaction: 31b8391967a451a36f47f610c4c2e3f11d3afae7c4a18ad1fbda460c6a8dfe20"), object: details)
+            XCTAssertEqual(XCTWaiter.wait(for: [prior], timeout: 60), .completed)
+            XCTAssertTrue(status.label.hasPrefix("Verified: this wallet sent"))
+            tapAction("end")
+            let expired = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Confirm to end the expired authorization"), object: status)
+            XCTAssertEqual(XCTWaiter.wait(for: [expired], timeout: 60), .completed)
+            tapAction("confirmEnd")
+            tapAction("startAnother")
+            let role = app.segmentedControls["quantum.payment.role"].buttons["RESCUE"]
+            for _ in 0..<8 where !role.isHittable { app.scrollViews["quantum.payment.form"].swipeDown() }
+            XCTAssertTrue(role.isHittable)
+            role.tap()
+            XCTAssertTrue(role.isSelected)
+        }
+        let transferAmount = rescue ? "0.1" : "1"
+        let address = app.textFields["quantum.payment.recipient"]
+        XCTAssertTrue(address.waitForExistence(timeout: 15))
+        address.tap()
+        address.typeText(recipient)
+        let amount = app.textFields["quantum.payment.amount"]
+        amount.tap()
+        amount.typeText(transferAmount)
+        tapAction("review")
+        let deployment = rescue ? "Wallet deployment: Already deployed" : "Wallet deployment: Required"
+        let firstDeployment = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", deployment), object: details)
+        XCTAssertEqual(XCTWaiter.wait(for: [firstDeployment], timeout: 90), .completed)
+        XCTAssertTrue(details.label.components(separatedBy: .newlines).contains("Amount: " + transferAmount + " TOS"))
+        XCTAssertTrue(details.label.contains(recipient))
+        XCTAssertTrue(details.label.contains("Return on rejection: No"))
+        tapAction("sign")
+        XCTAssertTrue(app.staticTexts["Enter passcode"].waitForExistence(timeout: 10))
+        enterPasscode("1234")
+        let fee = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Estimated total debit:"), object: details)
+        XCTAssertEqual(XCTWaiter.wait(for: [fee], timeout: 90), .completed)
+        retainScreenshot(named: "Isolated V2 signed fee review")
+        tapAction("send")
+        for _ in 0..<8 {
+            tapAction("verify")
+            let included = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label BEGINSWITH %@", "Verified: this wallet sent"), object: status)
+            if XCTWaiter.wait(for: [included], timeout: 8) == .completed { break }
+        }
+        XCTAssertTrue(status.label.hasPrefix("Verified: this wallet sent"), status.label)
+        XCTAssertTrue(details.label.contains("Transaction:"))
+        let receipt = XCTAttachment(string: details.label)
+        receipt.name = "Isolated V2 authenticated payment receipt"
+        receipt.lifetime = .keepAlways
+        add(receipt)
     }
 
     private func quantumAppPaymentJourney(restoredIdentity: String? = nil,
@@ -744,7 +861,8 @@ final class TOSWalletUITests: XCTestCase {
             }
             let network = app.alerts["Confirm Recovery Network"]
             XCTAssertTrue(network.waitForExistence(timeout: 10))
-            network.buttons["Use This Network"].tap()
+            network.buttons["ML-DSA-44 (V1)"].tap()
+            confirmQuantumRestoreAccount()
             completeImportedWalletToHome()
         } else {
             app.terminate()
@@ -1217,6 +1335,159 @@ final class TOSWalletUITests: XCTestCase {
         retainScreenshot(named: "Quantum address retained after relaunch")
     }
 
+    func testRecoveryControlsGateUndeployedWalletBeforeSigning() throws {
+        try configureLiveQuantumTestNetwork()
+        createQuantumWalletWithConfirmedBackupToHome(suite: "ML-DSA-65 (V3)")
+        openSettings()
+        let entry = app.staticTexts["Recovery controls"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        entry.tap()
+        for action in ["required", "lock", "ready"] {
+            app.buttons["quantum.controls." + action].tap()
+            let status = app.staticTexts["quantum.controls.status"]
+            if !status.isHittable { app.scrollViews.firstMatch.swipeUp() }
+            let unavailable = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label == %@", "Recovery control unavailable. Recovery controls require an active wallet contract."),
+                object: status)
+            XCTAssertEqual(XCTWaiter.wait(for: [unavailable], timeout: 60), .completed, action)
+            XCTAssertFalse(app.staticTexts["Enter passcode"].exists)
+            XCTAssertFalse(app.buttons["quantum.controls.sign"].exists)
+            XCTAssertFalse(app.buttons["quantum.controls.confirm"].exists)
+        }
+        let original = app.buttons["quantum.controls.original"]
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        original.tap()
+        let choice = app.alerts["Recover original wallet keys"]
+        XCTAssertTrue(choice.buttons["Keep payments RESCUE-only"].exists)
+        XCTAssertTrue(choice.buttons["Enable PRIMARY payments"].exists)
+        choice.buttons["Cancel"].tap()
+    }
+
+    func testQuantumV3MnemonicRestoreRetainsCreatedAddress() throws {
+        try assertVersionedMnemonicRoundTrip(suite: "ML-DSA-65 (V3)")
+    }
+
+    func testQuantumV2MnemonicRestoreRetainsCreatedAddress() throws {
+        try assertVersionedMnemonicRoundTrip(suite: "ML-DSA-87 (V2)")
+    }
+
+    private func assertVersionedMnemonicRoundTrip(suite: String) throws {
+        try configureLiveQuantumTestNetwork()
+        let phrase = createQuantumWalletWithConfirmedBackupToHome(suite: suite)
+        app.descendants(matching: .any)["Receive"].tap()
+        let address = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[A-Za-z0-9_-]{48}")).firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        let originalAddress = address.label
+        restoreQuantumMnemonicToReceive(phrase, suite: suite)
+        XCTAssertTrue(app.staticTexts[originalAddress].waitForExistence(timeout: 10))
+    }
+
+    func testOfficialMnemonicRestoresThreeDistinctFixtureAddresses() throws {
+        guard ProcessInfo.processInfo.environment["TOS_QUANTUM_GLOBAL_ID"] == "42" else {
+            throw XCTSkip("Requires the isolated global-ID-42 network with the official 0x42 namespace")
+        }
+        // Public tosctl restore vectors. All three wallets use the same phrase.
+        let phrase = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
+        let cases: [(suite: String, mode: String?, customID: String?, hash: String)] = [
+            ("ML-DSA-44 (V1)", nil, nil, "5376c8465ebe31309687e72a7f8e3abdd5e1092ae9943dabd920c233da08f449"),
+            ("ML-DSA-65 (V3)", nil, nil, "df60764f12b2cc96b276f7bda0781eba5e09cba83f372d6535c8f05e42eddb27"),
+            ("ML-DSA-87 (V2)", nil, nil, "ceaa897adfa9658c29c8bd3e9d08dc9edde78a8d1bc74a72c3440a4c34f73627"),
+            ("ML-DSA-65 (V3)", "CLI · 42", nil, "97d87e72d7ff5f0f66df1141eea0d611f4f42af6745cd3af82bcfdeebc84b532"),
+            ("ML-DSA-87 (V2)", "Custom", "4294967295", "63ed34695f8e72580910f7a7fbde645d2ec70ee0061853e5eaf621049c4547b7"),
+            ("ML-DSA-44 (V1)", "Unknown", nil, "e9596aa001bb4a9f4f42b3cb480bcfef21c96e1f0f0bc2d29e6ce3177f35aa28"),
+        ]
+        for (suite, mode, customID, hash) in cases {
+            restoreQuantumMnemonicToReceive(phrase, suite: suite, mode: mode, customID: customID, expectedAddress: "0:" + hash)
+            let address = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[A-Za-z0-9_-]{48}")).firstMatch
+            XCTAssertTrue(address.waitForExistence(timeout: 10))
+            let base64 = address.label.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            let bytes = try XCTUnwrap(Data(base64Encoded: base64))
+            XCTAssertEqual(bytes.count, 36)
+            XCTAssertEqual(bytes[1], 0, suite)
+            XCTAssertEqual(bytes[2..<34].map { String(format: "%02x", $0) }.joined(), hash, suite)
+        }
+    }
+
+    func testRestoreRejectsMismatchedAccountIDBeforePublishingWallet() throws {
+        guard ProcessInfo.processInfo.environment["TOS_QUANTUM_GLOBAL_ID"] == "42" else {
+            throw XCTSkip("Requires the global-ID-42 official fixture network")
+        }
+        let phrase = "coffee glad rail dry pink piano allow announce system shrug term return vague crater silly state quick glow wrestle wink tail derive device recall"
+        openVersionedAccountRecovery(phrase, suite: "ML-DSA-44 (V1)")
+        // This is the official address for the same phrase at ID 0.
+        confirmQuantumRestoreAccount(mode: "CLI · 42", expectedAddress: "0:5376c8465ebe31309687e72a7f8e3abdd5e1092ae9943dabd920c233da08f449")
+        XCTAssertTrue(app.staticTexts["Create passcode"].waitForExistence(timeout: 30))
+        enterPasscode("1234")
+        XCTAssertTrue(app.staticTexts["Re-enter passcode"].waitForExistence(timeout: 5))
+        enterPasscode("1234")
+        XCTAssertTrue(app.staticTexts["Customize your Wallet"].waitForExistence(timeout: 10))
+        app.buttons["wallet.customize.continue"].tap()
+        let failure = app.alerts["Wallet import failed"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 60))
+        XCTAssertFalse(app.buttons["wallet.settings"].exists)
+        failure.buttons["Review account ID"].tap()
+        let selection = app.segmentedControls["quantum.restore.account.mode"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 10))
+        XCTAssertTrue(selection.buttons["CLI · 42"].isSelected)
+        let expected = app.textFields["quantum.restore.account.address"]
+        XCTAssertEqual(expected.value as? String, "0:5376c8465ebe31309687e72a7f8e3abdd5e1092ae9943dabd920c233da08f449")
+        expected.tap()
+        expected.typeKey("a", modifierFlags: .command)
+        expected.typeText(XCUIKeyboardKey.delete.rawValue)
+        selection.buttons["Unknown"].tap()
+        let confirm = app.buttons["quantum.restore.account.continue"]
+        XCTAssertFalse(confirm.isEnabled)
+        selection.buttons["Custom"].tap()
+        let field = app.textFields["quantum.restore.account.custom"]
+        field.tap()
+        field.typeText("4294967296")
+        XCTAssertFalse(confirm.isEnabled)
+    }
+
+    private func confirmQuantumRestoreAccount(mode: String? = nil, customID: String? = nil, expectedAddress: String? = nil) {
+        let selection = app.segmentedControls["quantum.restore.account.mode"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 10))
+        XCTAssertTrue(selection.buttons["Mobile · 0"].isSelected)
+        if let mode { selection.buttons[mode].tap() }
+        if let customID {
+            let field = app.textFields["quantum.restore.account.custom"]
+            field.tap()
+            field.typeText(customID)
+        }
+        if let expectedAddress {
+            let field = app.textFields["quantum.restore.account.address"]
+            field.tap()
+            field.typeText(expectedAddress)
+        }
+        let confirm = app.buttons["quantum.restore.account.continue"]
+        XCTAssertTrue(confirm.isEnabled)
+        confirm.tap()
+    }
+
+    private func restoreQuantumMnemonicToReceive(_ phrase: String, suite: String, mode: String? = nil,
+                                                customID: String? = nil, expectedAddress: String? = nil) {
+        openVersionedAccountRecovery(phrase, suite: suite)
+        confirmQuantumRestoreAccount(mode: mode, customID: customID, expectedAddress: expectedAddress)
+        completeImportedWalletToHome()
+        app.descendants(matching: .any)["Receive"].tap()
+    }
+
+    private func openVersionedAccountRecovery(_ phrase: String, suite: String) {
+        launchRecoveryPhraseImport(phrase: phrase, configureQuantumNetwork: true)
+        app.descendants(matching: .any)["mnemonic.continue"].tap()
+        let format = app.alerts["Recovery Phrase Format"]
+        if format.waitForExistence(timeout: 1) {
+            format.buttons["Restore Quantum Wallet"].tap()
+        } else {
+            let quantum = app.alerts["Restore TOS Wallet"].buttons["Quantum Wallet"]
+            XCTAssertTrue(quantum.waitForExistence(timeout: 10))
+            quantum.tap()
+        }
+        let version = app.alerts["Confirm Recovery Network"].buttons[suite]
+        XCTAssertTrue(version.waitForExistence(timeout: 10))
+        version.tap()
+    }
+
     func testExistingQuantumWalletSurvivesRejectedAndCancelledRecovery() throws {
         let pastePermission = addUIInterruptionMonitor(withDescription: "Allow public recovery test clipboard") { alert in
             for title in ["Allow Paste", "ペーストを許可"] {
@@ -1277,6 +1548,9 @@ final class TOSWalletUITests: XCTestCase {
                 format.buttons["Restore Quantum Wallet"].tap()
                 let network = app.alerts["Confirm Recovery Network"]
                 XCTAssertTrue(network.waitForExistence(timeout: 10))
+                for version in ["ML-DSA-44 (V1)", "ML-DSA-65 (V3)", "ML-DSA-87 (V2)"] {
+                    XCTAssertTrue(network.buttons[version].exists)
+                }
                 network.buttons["Cancel"].tap()
             }
             XCTAssertTrue(app.textFields["mnemonic.input.0"].exists)
@@ -1364,7 +1638,8 @@ final class TOSWalletUITests: XCTestCase {
                 editRoot(wrongRoot)
                 XCTAssertTrue(network.waitForExistence(timeout: 10))
                 XCTAssertTrue(network.staticTexts.allElementsBoundByIndex.map(\.label).joined().contains(wrongRoot))
-                network.buttons["Use This Network"].tap()
+                network.buttons["ML-DSA-44 (V1)"].tap()
+                confirmQuantumRestoreAccount()
                 let failure = app.alerts["TOS Node Unavailable"]
                 XCTAssertTrue(failure.waitForExistence(timeout: 30))
                 XCTAssertFalse(app.staticTexts["Customize your Wallet"].exists)
@@ -1444,7 +1719,8 @@ final class TOSWalletUITests: XCTestCase {
         for key in ["TOS_QUANTUM_GLOBAL_ID", "TOS_QUANTUM_ROOT_HASH", "TOS_QUANTUM_FILE_HASH"] {
             XCTAssertTrue(confirmation.contains(try XCTUnwrap(ProcessInfo.processInfo.environment[key])))
         }
-        network.buttons["Use This Network"].tap()
+        network.buttons["ML-DSA-44 (V1)"].tap()
+        confirmQuantumRestoreAccount()
         completeImportedWalletToHome()
         app.descendants(matching: .any)["Receive"].tap()
         XCTAssertTrue(app.staticTexts[originalAddress].waitForExistence(timeout: 10))
@@ -1774,6 +2050,23 @@ final class TOSWalletUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["Create New Wallet"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Import Existing Wallet"].exists)
+    }
+
+    func testQuantumCreationShowsDefaultAndAllowsChangingVersionBeforeBackup() {
+        openCreatePasscode()
+        enterPasscode("1234")
+        XCTAssertTrue(app.staticTexts["Re-enter passcode"].waitForExistence(timeout: 5))
+        enterPasscode("1234")
+        let algorithm = app.buttons["quantum.creation.algorithm"]
+        XCTAssertTrue(algorithm.waitForExistence(timeout: 30))
+        for title in ["ML-DSA-44 (V1)", "ML-DSA-65 (V3)", "ML-DSA-87 (V2)"] {
+            if title != "ML-DSA-44 (V1)" {
+                algorithm.tap()
+                app.buttons[title].tap()
+            }
+            let details = app.textViews.matching(NSPredicate(format: "value BEGINSWITH %@", title))
+            XCTAssertTrue(details.firstMatch.exists)
+        }
     }
 
     func testRecoveryPhraseBackupRejectsWrongWordAndCompletesWithExactWords() {
@@ -2921,7 +3214,7 @@ final class TOSWalletUITests: XCTestCase {
     }
 
     @discardableResult
-    private func createQuantumWalletWithConfirmedBackupToHome() -> String {
+    private func createQuantumWalletWithConfirmedBackupToHome(suite: String? = nil) -> String {
         openCreatePasscode()
         enterPasscode("1234")
         XCTAssertTrue(app.staticTexts["Re-enter passcode"].waitForExistence(timeout: 5))
@@ -2939,6 +3232,10 @@ final class TOSWalletUITests: XCTestCase {
             return ""
         }
         XCTAssertTrue(next.exists)
+        if let suite {
+            app.buttons["quantum.creation.algorithm"].tap()
+            app.buttons[suite].tap()
+        }
         XCTAssertFalse(app.descendants(matching: .any)["Later"].exists,
                        "Quantum creation requires a confirmed recovery backup")
         next.tap()
@@ -3271,7 +3568,12 @@ final class TOSWalletUITests: XCTestCase {
         }
         openRecoveryPhraseImport()
         let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        if !keyboard.waitForExistence(timeout: 5) {
+            let firstWord = app.textFields["mnemonic.input.0"]
+            XCTAssertTrue(firstWord.waitForExistence(timeout: 10))
+            firstWord.tap()
+        }
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 15))
         // A fresh iOS keyboard can show its system slide-typing introduction.
         // Dismiss only that identified keyboard panel; the actual paste control
         // must still pass the original visibility/geometry check below.
@@ -3706,8 +4008,8 @@ final class TOSWalletUITests: XCTestCase {
         }
     }
 
-    private func rpcBalance(address: String) throws -> UInt64 {
-        let endpoint = ProcessInfo.processInfo.environment["TOS_LIVE_RPC_URL"] ?? "http://127.0.0.1:18545"
+    private func rpcBalance(address: String, endpoint: String? = nil) throws -> UInt64 {
+        let endpoint = endpoint ?? ProcessInfo.processInfo.environment["TOS_LIVE_RPC_URL"] ?? "http://127.0.0.1:18545"
         let url = try XCTUnwrap(URL(string: endpoint + "/jsonRPC"))
         var request = URLRequest(url: url)
         request.httpMethod = "POST"

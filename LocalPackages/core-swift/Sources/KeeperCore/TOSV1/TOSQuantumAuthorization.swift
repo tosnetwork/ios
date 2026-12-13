@@ -9,6 +9,7 @@ internal struct TOSQuantumStoredRequest {
     let authorityHash: Data
     let epoch: UInt64
     let nonce: UInt64
+    private(set) var controlAction: TOSQuantumControlAction?
     let kind: UInt8
 
     init(entry: TOSQuantumOutbox.Entry) throws {
@@ -19,7 +20,7 @@ internal struct TOSQuantumStoredRequest {
         try TOSQuantumSelfPayAuthority.ordinary(cell)
         let s = try cell.beginParse()
         guard s.remainingBits == 1019, s.remainingRefs == 1,
-              try s.loadUint(bits: 32) == 0x51535031,
+              try s.loadUint(bits: 32) == 0x51535030 + UInt64(entry.suite.contractVersion),
               try s.loadInt(bits: 32) == Int64(entry.profile.globalID),
               try s.loadBytes(32) == entry.identity.wallet.initialAuthority.namespace else { throw TOSPQError.keyBinding }
         let address: Address = try s.loadType()
@@ -39,16 +40,19 @@ internal struct TOSQuantumStoredRequest {
             let actions = try body.loadRef(); try body.endParse()
             try TOSQuantumAuth.validateActions(actions)
         case 1:
+            controlAction = .configureRequired
             guard entry.role == .rescue, try body.loadUint(bits: 32) == 0x434f4e46,
                   try body.loadUint(bits: 2) == 2 else { throw TOSPQError.keyBinding }
             try body.endParse()
         case 3:
+            controlAction = .lockPrimary
             guard entry.role == .rescue, try body.loadUint(bits: 32) == 0x4c4f434b,
-                  try body.loadUint(bits: 8) == 1 else { throw TOSPQError.keyBinding }
+                  try body.loadUint(bits: 8) == UInt64(entry.suite.rawValue) else { throw TOSPQError.keyBinding }
             try body.endParse()
         case 4:
             guard entry.role == .rescue, try body.loadUint(bits: 32) == 0x4d494752 else { throw TOSPQError.keyBinding }
-            let successor = try TOSQuantumSelfPayAuthority.parse(body.loadRef()); try body.endParse()
+            let successor = try TOSQuantumSelfPayAuthority.parse(body.loadRef(), suite: entry.suite); try body.endParse()
+            controlAction = .migrate(successor)
             guard successor.globalID == entry.profile.globalID,
                   successor.namespace == entry.identity.wallet.initialAuthority.namespace else { throw TOSPQError.keyBinding }
         default: throw TOSPQError.keyBinding
@@ -101,13 +105,14 @@ internal struct TOSQuantumAuthorizationBinding: Equatable {
         let signature: OptionalBytes
         let signedBOC: OptionalBytes
         let intent: Intent
+        let controlExpectedDataHash: Data?
         let approvalPresent: Bool
         let approval: TOSQuantumPaymentQuote.Approval?
     }
     init(_ entry: TOSQuantumOutbox.Entry) throws {
         let request = try TOSQuantumStoredRequest(entry: entry)
-        guard entry.signingPublicKey.count == entry.role.publicKeySize,
-              (entry.signature?.count ?? 0) <= entry.role.signatureSize,
+        guard entry.signingPublicKey.count == entry.publicKeySize,
+              (entry.signature?.count ?? 0) <= entry.signatureSize,
               (entry.signedBOC?.count ?? 0) <= 1024 * 1024 else { throw TOSPQError.invalidInput }
         // Identity.encode serializes its cell DAG through a Set-based SDK BOC
         // order. Bind the stable birth cell hash, never that reserialization.
@@ -120,7 +125,7 @@ internal struct TOSQuantumAuthorizationBinding: Equatable {
             nonce: request.nonce, actionKind: request.kind, signingPublicKey: entry.signingPublicKey,
             deploy: entry.deploy, phase: entry.phase.rawValue, signature: OptionalBytes(entry.signature),
             signedBOC: OptionalBytes(entry.signedBOC), intent: Intent(entry.paymentIntent),
-            approvalPresent: entry.feeApproval != nil, approval: entry.feeApproval)
+            controlExpectedDataHash: entry.controlExpectedDataHash, approvalPresent: entry.feeApproval != nil, approval: entry.feeApproval)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let bytes = try encoder.encode(material)
         guard bytes.count <= 2 * 1024 * 1024 else { throw TOSPQError.invalidInput }

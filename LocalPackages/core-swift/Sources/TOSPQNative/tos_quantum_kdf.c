@@ -30,12 +30,13 @@ int tos_quantum_derive_and_wipe(int material, uint8_t *master, size_t master_siz
     uint32_t key_generation, const uint8_t *tree_id, uint8_t *output, size_t output_size) {
   static const uint8_t salt[] = "TOS-WALLET-DUALROOT-KDF-v1";
   const char *label = material == 1 ? "ML-DSA-44" : material == 2 ? "SLH-DSA-SHA2-128s" :
+                      material == 5 ? "ML-DSA-65" : material == 6 ? "ML-DSA-87" :
                       material == 3 ? "TOS-FEE-LMS-SHA256-M32-v1" : NULL;
   int result = -1;
   uint8_t info[103] = {0}, input[136] = {0}, prk[32] = {0}, block[32] = {0};
   wipe(output, output_size);
   if (!master || master_size != 32 || !network || !output || !label ||
-      output_size != (material == 1 ? 32u : 48u) ||
+      output_size != (material == 2 || material == 3 ? 48u : 32u) ||
       (material == 3 ? !tree_id : tree_id != NULL)) goto done;
   const size_t label_size = strlen(label);
   size_t size = 2 + label_size;

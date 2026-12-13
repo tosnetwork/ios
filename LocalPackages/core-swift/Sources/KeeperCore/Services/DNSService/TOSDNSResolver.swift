@@ -38,6 +38,9 @@ enum TOSDNSRules {
     static let nextResolverCategory = "11732114750494247458678882651681748623800183221773167493832867265755123357695"
 
     static func canonicalName(_ input: String) throws -> String {
+        guard input.utf8.allSatisfy({ $0 < 128 }) else {
+            throw TOSDNSError.invalidName("use ASCII characters")
+        }
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let canonical = trimmed.lowercased()
         guard trimmed == input, !canonical.hasSuffix("."), !canonical.hasPrefix("."), canonical.hasSuffix(".tos")

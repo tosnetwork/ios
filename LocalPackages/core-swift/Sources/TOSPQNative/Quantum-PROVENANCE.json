@@ -3,8 +3,8 @@
   "starting_head": "47ceb1911",
   "status": "implementation candidate, no release acceptance",
   "files": {
-    "tos_quantum.c": "22b90e34daee0fc6144e531bd6979036be395b8dff4f804818349a00b441f937",
-    "include/tos_quantum.h": "53580e333f93c75defccf98d365845c41e4b99fbc1368a3dcd3dfec219d7a617",
+    "tos_quantum.c": "403a017801a475ad2c6729655a55b8f822d544fe40afe9027ebfc7c0f6c6fb80",
+    "include/tos_quantum.h": "c2aa3f99f332fb76ad8c8d20b606bac24a0192b6d827a3d9a0acc247ae14886c",
     "vendor/slhdsa/slh_sha2.c": "075066c5af445933868eeb42120451662aefd696cf5a4c71ce464fe758f07604",
     "vendor/slhdsa/slh_dsa.c": "29eece765e69d2dab9beb0bd2e515c9b779169ff3155f50c7648a2590bd89ead",
     "vendor/slhdsa/slh_var.h": "0c87ae009a76c07f3c0c066b2d255e5f6cb18e6f38f7df3d805e395d37ef96b0",
@@ -19,6 +19,19 @@
     "vendor/slhdsa/slh_dsa.h": "aa5eb9234f9dc342d5a41af02a572fd68c4a832b05561cd4c95447a2be5cfe2e",
     "vendor/slhdsa/slh_sys.h": "7280d918931f9302c7bd47043f477796102e777fa1d30ff667b479eb0fe9ae94",
     "vendor/slhdsa/SHA256SUMS": "c7a10d8eb0bcd5945f25fce0db6996e4e2c6e5e93b8fb1e139ae332abfc0040d",
-    "vendor/slhdsa/slh_param.h": "d848f41c5f5ac2b911d077209da0f9fb313ffcc8865c55b43dd09cdfce009ac7"
+    "vendor/slhdsa/slh_param.h": "d848f41c5f5ac2b911d077209da0f9fb313ffcc8865c55b43dd09cdfce009ac7",
+    "mldsa65-config.h": "21e9f4dce97bcbffc273e8756f268b92a20dc08da28a86a97d6b36a571054b37",
+    "mldsa87-config.h": "d873f2bd30738a29964c467d7d0516963b481aa9e6ffaf90f4688ab018835bf8",
+    "mldsa65-native.c": "6efeefb0a1cd6141d472dff4ca3810d0a588f29c61e6af9460a69b3e2e4a8cf5",
+    "mldsa87-native.c": "e756ec33b20348e1cccb0c1a35375355640f3af13fbfb95a16000c95c0b7fbc3",
+    "mldsa-config.h": "8ca4ffe9be021293030e923d6d17ac0a71e2623b30e859de06d6bddf7085f7b6",
+    "tos_quantum_kdf.c": "c679474874adf1d44d1f8ea0796a3cd993df747403e9d308016d63b2250b2901",
+    "include/tos_quantum_kdf.h": "0c825bd7cd033f8586f068e5df3b15ffe12a82d3c2863f980853e07bb8425dd8"
+  },
+  "wallet_contract_revision": "2a6bca85c3598d38cc93352a349bd89a21bf913e",
+  "mldsa_source_tree": "8a16ff246ec175f23827313ae8b4cde2cb801a8b",
+  "self_pay_contract_assets": {
+    "quantum-self-pay-v2.boc": "2e8c8197c50eebca3dfa94b2079696591244feacc3d3b0c94445fdb3c35b11f0",
+    "quantum-self-pay-v3.boc": "10e7f48932bf5361dbb7b9ed7b8bb93a483bf1767a393073e3ccd8baf328bf64"
   }
 }

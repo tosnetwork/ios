@@ -2,8 +2,10 @@
 """Check mobile native self-pay domains against VM-executed public vectors."""
 
 import argparse
+import base64
 import ctypes
 import hashlib
+import hmac
 import json
 import os
 import subprocess
@@ -30,7 +32,10 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     files = [
         "tos_quantum.c",
+        "tos_quantum_kdf.c",
         "vendor/mldsa/mldsa_native.c",
+        "mldsa65-native.c",
+        "mldsa87-native.c",
         "vendor/slhdsa/slh_dsa.c",
         "vendor/slhdsa/slh_sha2.c",
         "vendor/slhdsa/sha2_256.c",
@@ -103,12 +108,13 @@ def main():
         assert verify(role, 4, key, digest, signature), row["name"]
         for purpose in (1, 2, 3, 5, 0, 6):
             assert not verify(role, purpose, key, digest, signature), (row["name"], purpose)
+    generated_signatures = 0
     for role in (1, 2):
         seed = bytes.fromhex(v["primary_seed" if role == 1 else "rescue_seed"])
         key = bytes.fromhex(v["primary_key" if role == 1 else "rescue_key"])
         entropy = b"\xa5" * (32 if role == 1 else 16)
         digest = bytes.fromhex(v["probe"]["digest"])
-        for purpose in (4, 5):
+        for purpose in ((4, 5) if role == 1 else (4, 5, 6, 7)):
             signature = ctypes.create_string_buffer(2420 if role == 1 else 7856)
             assert (
                 lib.tos_quantum_sign(
@@ -125,8 +131,9 @@ def main():
                 )
                 == 0
             )
+            generated_signatures += 1
             assert verify(role, purpose, key, digest, signature.raw)
-            for other in (1, 2, 3, 9 - purpose):
+            for other in set(range(1, 8)) - {purpose}:
                 assert not verify(role, other, key, digest, signature.raw)
             corrupted = bytes([signature.raw[0] ^ 1]) + signature.raw[1:]
             assert not verify(role, purpose, key, digest, corrupted)
@@ -161,6 +168,58 @@ def main():
         == 1
     )
     assert not verify(1, 5, key, digest, signature)
+    fixtures = json.loads((vectors.parent / "tos-self-pay-v17-signatures.json").read_text())
+    digest = bytes.fromhex(fixtures["digest"])
+    lib.tos_quantum_public_key.argtypes = [integer, pointer, size, pointer, size]
+    swap = out / "rescue-swap.c"
+    swap.write_text(wrapper.replace("SLH128S-v2", "SLH128S-temp")
+                    .replace("SLH128S-v3", "SLH128S-v2").replace("SLH128S-temp", "SLH128S-v3"))
+    swap_path = out / ("libswap" + library.suffix)
+    compile_library(swap_path, swap)
+    swapped = ctypes.CDLL(str(swap_path))
+    swapped.tos_quantum_verify.argtypes = lib.tos_quantum_verify.argtypes
+    for row in fixtures["cases"]:
+        role, purpose = row["role"], row["purpose"]
+        key = base64.b64decode(row["public_key"], validate=True)
+        sig = base64.b64decode(row["signature"], validate=True)
+        seed = bytes.fromhex(row["seed"])
+        derived = ctypes.create_string_buffer(len(key))
+        assert lib.tos_quantum_public_key(role, seed, len(seed), derived, len(key)) == 0
+        assert derived.raw == key and verify(role, purpose, key, digest, sig), row["name"]
+        if purpose in (6, 7):
+            assert not swapped.tos_quantum_verify(role, purpose, key, len(key), digest, 32, sig, len(sig))
+        if role != 2:
+            output = ctypes.create_string_buffer(len(sig))
+            for invalid in (6, 7):
+                assert lib.tos_quantum_sign(role, invalid, seed, 32, bytes(32), 32,
+                                            digest, 32, output, len(sig)) != 0
+            assert lib.tos_quantum_sign(role, purpose, seed, 32, bytes(32), 32,
+                                        digest, 32, output, len(sig)) == 0
+            generated_signatures += 1
+            assert verify(role, purpose, key, digest, output.raw)
+            assert not verify(role, purpose, key, bytes(32), output.raw)
+    # Public instrumentation mnemonic used by the tosctl restore fixture.
+    phrase = (b"coffee glad rail dry pink piano allow announce system shrug term return "
+              b"vague crater silly state quick glow wrestle wink tail derive device recall")
+    entropy = hmac.digest(phrase, b"", "sha512")
+    master = hashlib.pbkdf2_hmac("sha512", entropy, b"TOS default seed", 100_000)[:32]
+    restore = json.loads((vectors.parent / "tos-self-pay-restore.json").read_text())
+    lib.tos_quantum_derive_and_wipe.argtypes = [
+        integer, pointer, size, pointer, ctypes.c_int32, ctypes.c_uint32,
+        ctypes.c_uint32, pointer, pointer, size,
+    ]
+    assert {row["suite"] for row in restore} == {1, 5, 6}
+    for row in restore:
+        for material, field, size_bytes in ((row["suite"], "primary", 32), (2, "rescue", 48)):
+            key = bytes.fromhex(row[field])
+            output = ctypes.create_string_buffer(len(key))
+            seed = ctypes.create_string_buffer(size_bytes)
+            source_master = ctypes.create_string_buffer(master, 32)
+            assert lib.tos_quantum_derive_and_wipe(material, source_master, 32, b"\x42" * 32,
+                                                   42, 0, 0, None, seed, size_bytes) == 0
+            assert source_master.raw == bytes(32)
+            assert lib.tos_quantum_public_key(material, seed, size_bytes, output, len(key)) == 0
+            assert output.raw == key, (row["suite"], field)
     sources = {
         str(p.relative_to(source)): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(source.rglob("*"))
@@ -168,7 +227,9 @@ def main():
     }
     report = dict(
         vm_vectors=len(v["cases"]),
-        generated_signatures=4,
+        generated_signatures=generated_signatures,
+        tosctl_vectors=len(fixtures["cases"]),
+        tosctl_restore_profiles=len(restore),
         invalid_domains_rejected=True,
         domain_alias_mutation_detected=True,
         sources=sources,

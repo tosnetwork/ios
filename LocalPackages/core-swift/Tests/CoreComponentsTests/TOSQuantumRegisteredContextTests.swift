@@ -2,6 +2,24 @@ import XCTest
 @testable import CoreComponents
 
 final class TOSQuantumRegisteredContextTests: XCTestCase {
+    func testVersionedCustodyBindsSuiteWithoutChangingV1Header() throws {
+        let id = UUID(), network = Data(repeating: 1, count: 32)
+        for suite in TOSQuantumPrimarySuite.allCases {
+            let context = try TOSQuantumSeedKeychain.Context(network: network, globalID: -17, account: 0,
+                                                             generation: 0, suite: suite)
+            let header = TOSQuantumSeedKeychain.header(id: id, role: .primary, context: context)
+            XCTAssertEqual(header.count, suite == .mlDSA44 ? 69 : 70)
+            let record = header + Data(repeating: 17, count: 32)
+            XCTAssertEqual(try TOSQuantumSeedKeychain.registeredContext(record: record, id: id, role: .primary,
+                network: network, globalID: -17).suite, suite)
+            for wrong in TOSQuantumPrimarySuite.allCases where wrong != suite {
+                let other = try TOSQuantumSeedKeychain.Context(network: network, globalID: -17, account: 0,
+                                                               generation: 0, suite: wrong)
+                XCTAssertThrowsError(try TOSQuantumSeedKeychain.seed(record: record, id: id, role: .primary, context: other))
+            }
+        }
+    }
+
     func testProtectedRoleHeaderRetainsActualAccountAndGeneration() throws {
         let id = UUID(), network = Data(repeating: 3, count: 32)
         for role in [TOSQuantumRole.primary, .rescue] {

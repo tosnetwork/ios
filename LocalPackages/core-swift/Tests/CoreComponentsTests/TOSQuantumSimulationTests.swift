@@ -78,6 +78,55 @@ final class TOSQuantumSimulationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: checkpoint.path))
     }
 
+    func testV17PaymentSimulations() throws {
+        try verifyV17Payments("funded-v17")
+        try verifyV17Payments("active-v17")
+    }
+
+    private func verifyV17Payments(_ corpus: String) throws {
+        let root = try XCTUnwrap(Bundle.module.url(forResource: "quantum-self-pay-simulation", withExtension: nil))
+            .appendingPathComponent(corpus)
+        func bytes(_ path: String) throws -> Data { try Data(contentsOf: root.appendingPathComponent(path)) }
+        let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes("manifest.json")) as? [String: Any])
+        let estimates = try XCTUnwrap(manifest["estimates"] as? [String: [String: Any]])
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        for wallet in 1...3 {
+            let prefix = "v\(wallet)/"
+            let request = try bytes(prefix + "request.json"), anchor = try bytes(prefix + "anchor.json")
+            let clock = try bytes(prefix + "clock.txt")
+            let now = try XCTUnwrap(Int64(String(decoding: clock, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+            let session = try TOSQuantumProofSession(walletID: UUID(), locallyProvisionedAnchor: anchor, baseDirectory: base)
+            let materials = try [(2, "chain-0000.tl"), (5, "account.tl")].map { kind, name in
+                TOSQuantumProofBridge.Material(kind: UInt32(kind), bytes: try bytes(prefix + "material/" + name))
+            }
+            _ = try session.enroll(request: request, now: now, material: materials)
+            let relay: TOSQuantumProofBridge.Transport = { query, _ in
+                switch query.count {
+                case 168: return try bytes(prefix + "material/chain-0000.tl")
+                case 120: return try bytes(prefix + "material/account.tl")
+                case 88: return try bytes(prefix + "material/exec-config.tl")
+                default: throw TOSPQError.invalidInput
+                }
+            }
+            for name in wallet == 1 ? ["message.boc"] : ["message.boc", "rescue-message.boc"] {
+                let message = try bytes(prefix + name)
+                let result = try session.simulate(request: request, now: now, signedMessage: message, transport: relay)
+                try result.requireBinding(anchor: anchor, request: request, signedMessage: message, now: now, maximumAge: 30)
+                let json = try XCTUnwrap(JSONSerialization.jsonObject(with: result.encoded) as? [String: Any])
+                XCTAssertEqual(json["status"] as? String, "executed", prefix + name)
+                let tx = try XCTUnwrap(json["transaction"] as? [String: Any])
+                let codec = try XCTUnwrap(tx["codec"] as? [String: Any])
+                let expected = try XCTUnwrap(estimates[prefix + name])
+                XCTAssertEqual(try XCTUnwrap(codec["hash"] as? String), try XCTUnwrap(expected["transaction_hash"] as? String))
+            }
+            let foreign = try bytes(wallet == 1 ? "v2/message.boc" : "v1/message.boc")
+            XCTAssertThrowsError(try session.simulate(request: request, now: now, signedMessage: foreign, transport: relay)) {
+                XCTAssertEqual($0 as? TOSQuantumProofBridge.SimulationError, .native(-1))
+            }
+        }
+    }
+
     func testSimulationRejectsEmptyMessageBeforeTransport() throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }

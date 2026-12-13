@@ -15,10 +15,15 @@ public final class TOSQuantumOutbox {
         public let identity: TOSQuantumSelfPayIdentity
         public let profile: TOSQuantumNetworkProfile
         public let role: TOSQuantumRole
+        var suite: TOSQuantumPrimarySuite { identity.wallet.initialAuthority.suite }
+        var publicKeySize: Int { role == .primary ? suite.publicKeySize : role.publicKeySize }
+        var signatureSize: Int { role == .primary ? suite.signatureSize : role.signatureSize }
+        var signingPurpose: TOSQuantumPurpose { suite.selfPayPurpose(for: role) }
         public let requestBOC: Data
         public let requestHash: Data
         public let signingPublicKey: Data
         public let paymentIntent: TOSQuantumPaymentIntent?
+        public fileprivate(set) var controlExpectedDataHash: Data? = nil
         public let deploy: Bool
         public fileprivate(set) var phase: Phase
         public fileprivate(set) var signature: Data?
@@ -369,7 +374,7 @@ public final class TOSQuantumOutbox {
             guard typed.birth == stored.identity.birth, typed.snapshot.hash == state.authority.hash else { throw Error.invalidRecord }
             try observation.requireFresh(now: now())
             result = try session.encryptedExport(current: current, primary: state.authority.primaryKey,
-                rescue: state.authority.rescueKey, selected: selection, password: password)
+                rescue: state.authority.rescueKey, selected: selection, password: password, suite: state.authority.suite)
             try observation.requireFresh(now: now())
             return result
         } catch {
@@ -410,7 +415,8 @@ public final class TOSQuantumOutbox {
                            now: () -> Int64) throws -> BackupImportCheckpoint {
         try storeBackupImport(encrypted: encrypted, password: password, profile: profile,
             expectedNamespace: expectedNamespace, observation: observation, now: now) { session, id, birth, primary, rescue in
-            try session.persistProtectedMaterial(id: id, birthHash: birth, primary: primary, rescue: rescue)
+            try session.persistProtectedMaterial(id: id, birthHash: birth, primary: primary, rescue: rescue,
+                suite: observation.identity.wallet.initialAuthority.suite)
         }
     }
 
@@ -447,9 +453,10 @@ public final class TOSQuantumOutbox {
     /// A different trusted anchor cannot open another slot for the same wallet.
     public func reserve(identity: TOSQuantumSelfPayIdentity, profile: TOSQuantumNetworkProfile,
                         request: TOSQuantumSelfPayRequest, deploy: Bool,
-                        paymentIntent: TOSQuantumPaymentIntent? = nil) throws -> Entry {
+                        paymentIntent: TOSQuantumPaymentIntent? = nil, controlExpectedDataHash: Data? = nil) throws -> Entry {
         try identity.requireNetwork(globalID: request.globalID, namespace: request.namespace)
-        guard request.wallet == identity.address, profile.globalID == request.globalID else { throw Error.invalidRecord }
+        guard request.wallet == identity.address, request.suite == identity.wallet.initialAuthority.suite,
+              profile.globalID == request.globalID else { throw Error.invalidRecord }
         try paymentIntent?.requireBound(request: request.request, role: request.role)
         let boc = try request.request.toBoc()
         guard boc.count <= Self.maximumMessageBytes else { throw Error.capacity }
@@ -461,13 +468,17 @@ public final class TOSQuantumOutbox {
             guard try read(identity) == nil else { throw Error.occupied }
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             guard files.filter({ $0.pathExtension == "json" }).count < 64 else { throw Error.capacity }
-            let entry = Entry(version: 1, id: UUID(), identity: identity, profile: profile, role: request.role,
+            var entry = Entry(version: 1, id: UUID(), identity: identity, profile: profile, role: request.role,
                 requestBOC: boc, requestHash: request.digest, signingPublicKey: request.signingPublicKey,
                 paymentIntent: paymentIntent, deploy: deploy, phase: .reserved)
+            if let hash = controlExpectedDataHash {
+                guard hash.count == 32, !deploy, paymentIntent == nil, try TOSQuantumStoredRequest(entry: entry).controlAction != nil else { throw Error.invalidRecord }
+                entry.controlExpectedDataHash = hash
+            }
             // Budget without relying on placeholder cell sharing or JSON slash
             // escaping. The actual signature can share fewer cells than zeros.
             var largest = entry
-            let placeholder = Data(count: entry.role.signatureSize)
+            let placeholder = Data(count: entry.signatureSize)
             largest.phase = .submitting
             largest.signature = placeholder
             _ = try message(entry, signature: placeholder) // same envelope depth/preflight as the real signature
@@ -513,7 +524,7 @@ public final class TOSQuantumOutbox {
                              walletID: UUID, context: TOSQuantumSeedKeychain.Context) throws {
         try signReserved(entry) { stored in
             try custody.sign(id: walletID, role: stored.role, context: context,
-                expectedPublicKey: stored.signingPublicKey, purpose: .selfPay, digest: stored.requestHash)
+                expectedPublicKey: stored.signingPublicKey, purpose: stored.signingPurpose, digest: stored.requestHash)
         }
     }
 
@@ -533,7 +544,7 @@ public final class TOSQuantumOutbox {
         }
     }
     private func installSignature(_ current: inout Entry, signature: Data) throws {
-        guard TOSQuantumSigner.verify(role: current.role, purpose: .selfPay,
+        guard TOSQuantumSigner.verify(role: current.role, suite: current.suite, purpose: current.signingPurpose,
                 publicKey: current.signingPublicKey, digest: current.requestHash, signature: signature) else {
                 throw Error.invalidRecord
         }
@@ -547,7 +558,7 @@ public final class TOSQuantumOutbox {
     public func beginSubmission(_ entry: Entry) throws -> Data {
         var result: Data?
         try update(entry, allowed: [.signed, .submitting, .unknown]) { current in
-            guard current.paymentIntent == nil, let boc = current.signedBOC else { throw Error.invalidTransition }
+            guard current.paymentIntent == nil, current.controlExpectedDataHash == nil, let boc = current.signedBOC else { throw Error.invalidTransition }
             current.phase = .submitting; result = boc
         }
         guard let result else { throw Error.invalidRecord }
@@ -557,11 +568,20 @@ public final class TOSQuantumOutbox {
     /// Payment broadcast requires a current native quote capability. Save both
     /// the fee confirmation and attempt before exposing any bytes to transport.
     internal func beginPaymentSubmission(_ entry: Entry, quote: TOSQuantumPaymentQuote, now: Int64) throws -> Data {
+        try beginQuotedSubmission(entry, approval: quote.approval) { try quote.requireFresh(entry: $0, now: now) }
+    }
+
+    internal func beginControlSubmission(_ entry: Entry, quote: TOSQuantumControlQuote, now: Int64) throws -> Data {
+        try beginQuotedSubmission(entry, approval: quote.approval) { try quote.requireFresh(entry: $0, now: now) }
+    }
+
+    private func beginQuotedSubmission(_ entry: Entry, approval: TOSQuantumPaymentQuote.Approval,
+                                       validate: (Entry) throws -> Void) throws -> Data {
         var result: Data?
         try update(entry, allowed: [.signed, .submitting, .unknown]) { current in
-            try quote.requireFresh(entry: current, now: now)
+            try validate(current)
             guard let boc = current.signedBOC else { throw Error.invalidRecord }
-            current.feeApproval = quote.approval
+            current.feeApproval = approval
             current.phase = .submitting
             result = boc
         }
@@ -572,6 +592,19 @@ public final class TOSQuantumOutbox {
     /// RPC acceptance is not inclusion. Both success and timeout retain the slot.
     public func markUnknown(_ entry: Entry) throws {
         try update(entry, allowed: [.submitting, .unknown]) { $0.phase = .unknown }
+    }
+
+    internal func finishControl(_ proof: TOSQuantumPaymentCoordinator.ConfirmedControl) throws {
+        let entry = proof.entry
+        try locked {
+            try requireKnownAuthorizationHistory(entry.identity)
+            guard let current = try read(entry.identity), current.controlExpectedDataHash != nil,
+                  try TOSQuantumAuthorizationBinding(current) == TOSQuantumAuthorizationBinding(entry) else {
+                throw Error.invalidTransition
+            }
+            guard unlink(path(entry.identity).path) == 0 else { throw Error.storage }
+            try syncDirectory()
+        }
     }
 
     public func cancelUnsigned(_ entry: Entry) throws {
@@ -625,7 +658,8 @@ public final class TOSQuantumOutbox {
             bytes += 2 + (cell.bits.length + 7) / 8 + 4 * cell.refs.count + 8
             pending.append(contentsOf: cell.refs)
         }
-        let signatureCells = (role.signatureSize + 126) / 127
+        let signatureSize = role == .primary ? identity.wallet.initialAuthority.suite.signatureSize : role.signatureSize
+        let signatureCells = (signatureSize + 126) / 127
         guard seen.count + signatureCells + 2 <= 16384 else { throw Error.capacity }
         return bytes + signatureCells * (2 + 127 + 4 + 8)
     }
@@ -647,15 +681,20 @@ public final class TOSQuantumOutbox {
         let entry = try JSONDecoder().decode(Entry.self, from: data)
         guard entry.version == 1, entry.identity == identity, entry.profile.globalID == identity.wallet.initialAuthority.globalID,
               !entry.requestBOC.isEmpty, entry.requestBOC.count <= Self.maximumMessageBytes,
-              entry.requestHash.count == 32, entry.signingPublicKey.count == entry.role.publicKeySize else { throw Error.invalidRecord }
-        do { _ = try TOSQuantumStoredRequest(entry: entry) }
+              entry.requestHash.count == 32, entry.signingPublicKey.count == entry.publicKeySize else { throw Error.invalidRecord }
+        do {
+            let stored = try TOSQuantumStoredRequest(entry: entry)
+            if let hash = entry.controlExpectedDataHash {
+                guard hash.count == 32, !entry.deploy, entry.paymentIntent == nil, stored.controlAction != nil else { throw Error.invalidRecord }
+            }
+        }
         catch { throw Error.invalidRecord }
         switch entry.phase {
         case .reserved, .signing:
             guard entry.signature == nil, entry.signedBOC == nil, entry.feeApproval == nil else { throw Error.invalidRecord }
         case .signed, .submitting, .unknown:
-            guard let signature = entry.signature, signature.count == entry.role.signatureSize,
-                  TOSQuantumSigner.verify(role: entry.role, purpose: .selfPay, publicKey: entry.signingPublicKey,
+            guard let signature = entry.signature, signature.count == entry.signatureSize,
+                  TOSQuantumSigner.verify(role: entry.role, suite: entry.suite, purpose: entry.signingPurpose, publicKey: entry.signingPublicKey,
                       digest: entry.requestHash, signature: signature),
                   let boc = entry.signedBOC, boc.count <= Self.maximumMessageBytes,
                   try TOSRPCOrdinaryBOC.decode(boc.base64EncodedString()).hash() == external(entry, signature: signature).hash()
@@ -663,8 +702,8 @@ public final class TOSQuantumOutbox {
         }
         if let approval = entry.feeApproval {
             guard [.submitting, .unknown].contains(entry.phase), let boc = entry.signedBOC,
-                  let intent = entry.paymentIntent else { throw Error.invalidRecord }
-            try approval.requireBound(message: boc, intent: intent)
+                  entry.paymentIntent != nil || entry.controlExpectedDataHash != nil else { throw Error.invalidRecord }
+            try approval.requireBound(message: boc, principal: entry.paymentIntent?.amount ?? 0)
         }
         return entry
     }

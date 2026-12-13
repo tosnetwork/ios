@@ -45,8 +45,11 @@ public struct TOSQuantumSelfPayIdentity: Codable, Hashable {
         }
         let code = try initial.loadRef()
         try TOSQuantumSelfPayAuthority.ordinary(code)
-        guard try code.hash() == TOSQuantumSelfPayCode.wallet().hash() else { throw TOSPQError.keyBinding }
-        let state = try TOSQuantumSelfPayState.parse(initial.loadRef())
+        let hash = code.hash()
+        guard let suite = try TOSQuantumPrimarySuite.allCases.first(where: {
+            try TOSQuantumSelfPayCode.wallet(primary: $0).hash() == hash
+        }) else { throw TOSPQError.keyBinding }
+        let state = try TOSQuantumSelfPayState.parse(initial.loadRef(), suite: suite)
         guard state.seqno == 0, state.epoch == 0, state.retired == 0, state.primaryNonce == 0, state.rescueNonce == 0 else {
             throw TOSPQError.invalidInput
         }

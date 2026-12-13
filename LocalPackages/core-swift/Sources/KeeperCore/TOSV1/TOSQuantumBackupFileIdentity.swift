@@ -16,7 +16,7 @@ struct TOSQuantumBackupFileIdentity {
         birth = try TOSQuantumSelfPayIdentity(boc: fields.birthBOC)
         try birth.requireNetwork(globalID: fields.globalID, namespace: fields.namespace)
         snapshot = try TOSQuantumSelfPayAuthority.parse(
-            TOSRPCOrdinaryBOC.decode(fields.authorityBOC.base64EncodedString()))
+            TOSRPCOrdinaryBOC.decode(fields.authorityBOC.base64EncodedString()), suite: birth.wallet.initialAuthority.suite)
         guard snapshot.globalID == fields.globalID, snapshot.namespace == fields.namespace else {
             throw TOSPQError.keyBinding
         }

@@ -36,7 +36,7 @@ let package = Package(
         .target(name: "TOSPQNative", path: "Sources/TOSPQNative",
             exclude: ["CMakeLists.txt", "PROVENANCE.json", "Quantum-PROVENANCE.json", "Quantum-LMS-PROVENANCE.json", "vendor/MLDSA-LICENSE", "vendor/lms-reference/license.txt", "vendor/lms-reference/SOURCE.json", "vendor/slhdsa/LICENSE", "vendor/slhdsa/PROVENANCE.md", "vendor/slhdsa/SHA256SUMS"],
             sources: ["vendor/lms/wallet-lms-sign-c.cpp", "vendor/lms-reference/hss_derive.c", "vendor/lms-reference/hss_zeroize.c", "vendor/lms-reference/lm_common.c", "vendor/lms-reference/lm_ots_common.c", "vendor/lms-reference/lm_ots_sign.c", "vendor/lms-reference/endian.c", "vendor/lms-reference/hash.c", "vendor/lms/lms-fee.cpp", "vendor/lms/wallet-lms-fee-c.cpp", "tos_quantum.c", "tos_quantum_kdf.c", "vendor/slhdsa/slh_dsa.c", "vendor/slhdsa/slh_sha2.c",
-                "vendor/slhdsa/sha2_256.c", "vendor/slhdsa/sha2_512.c", "tos_pq.c", "falcon512-native.c", "vendor/mldsa/mldsa_native.c",
+                "vendor/slhdsa/sha2_256.c", "vendor/slhdsa/sha2_512.c", "tos_pq.c", "falcon512-native.c", "vendor/mldsa/mldsa_native.c", "mldsa65-native.c", "mldsa87-native.c",
                 "vendor/falcon/falcon.c", "vendor/falcon/codec.c", "vendor/falcon/common.c",
                 "vendor/falcon/shake.c", "vendor/falcon/vrfy.c", "vendor/falcon/keygen.c",
                 "vendor/falcon/sign.c", "vendor/falcon/fft.c", "vendor/falcon/fpr.c", "vendor/falcon/rng.c"],
@@ -104,6 +104,7 @@ let package = Package(
             resources: [
                 .copy("PackageResources/DefaultRemoteConfiguration.json"),
                 .copy("PackageResources/QuantumReviewCandidate"),
+                .copy("PackageResources/QuantumSelfPay"),
                 .copy("PackageResources/known_accounts.json"),
             ]
         ),
@@ -112,7 +113,7 @@ let package = Package(
             dependencies: [
                 "KeeperCore",
             ],
-            resources: [.copy("TestData/privacy-pool-state.boc"), .copy("TestData/privacy-history.json"), .copy("TestData/privacy-session.json"), .copy("TestData/privacy-scan.json"), .copy("TestData/privacy-descriptors.json"), .copy("TestData/quantum-backup-exchange-v1"), .copy("TestData/quantum-payment"), .copy("TestData/quantum-transactions"), .copy("TestData/quantum-self-pay-live"), .copy("TestData/tos-quantum-self-pay.json"), .copy("TestData/quantum-live-genesis"), .copy("TestData/tos-quantum-initial-recovery.json"), .copy("TestData/tip-1-dns-v1.json"), .copy("TestData/tos-pq-auth-vectors.json"), .copy("TestData/tos-pq-receipt-vectors.json"), .copy("TestData/tos-v5-reference-vectors.json"), .copy("TestData/tos-mnemonic-goldens.json"), .copy("TestData/tos-legacy-wallet-rpc-snapshots.json"), .copy("TestData/tos-native-active-wallet.json")],
+            resources: [.copy("TestData/privacy-pool-state.boc"), .copy("TestData/privacy-history.json"), .copy("TestData/privacy-session.json"), .copy("TestData/privacy-scan.json"), .copy("TestData/privacy-descriptors.json"), .copy("TestData/quantum-backup-exchange-v1"), .copy("TestData/quantum-payment"), .copy("TestData/quantum-transactions"), .copy("TestData/quantum-self-pay-live"), .copy("TestData/tos-quantum-self-pay.json"), .copy("TestData/tos-self-pay-v17-signatures.json"), .copy("TestData/tos-self-pay-restore.json"), .copy("TestData/tos-self-pay-restore-id42.json"), .copy("TestData/tos-self-pay-restore-maxid.json"), .copy("TestData/quantum-live-genesis"), .copy("TestData/tos-quantum-initial-recovery.json"), .copy("TestData/tip-1-dns-v1.json"), .copy("TestData/tos-pq-auth-vectors.json"), .copy("TestData/tos-pq-receipt-vectors.json"), .copy("TestData/tos-v5-reference-vectors.json"), .copy("TestData/tos-mnemonic-goldens.json"), .copy("TestData/tos-legacy-wallet-rpc-snapshots.json"), .copy("TestData/tos-native-active-wallet.json")],
 
             swiftSettings: [
                 .treatAllWarnings(as: .error),

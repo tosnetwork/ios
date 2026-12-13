@@ -66,6 +66,7 @@ final class TOSDNSRulesTests: XCTestCase {
         XCTAssertThrowsError(try TOSDNSRules.canonicalName("alice..tos"))
         XCTAssertThrowsError(try TOSDNSRules.canonicalName("alice.ton"))
         XCTAssertThrowsError(try TOSDNSRules.canonicalName("älice.tos"))
+        XCTAssertThrowsError(try TOSDNSRules.canonicalName("Kate.tos"))
     }
 
     func testAcceptsOnlyComponentBoundaries() throws {

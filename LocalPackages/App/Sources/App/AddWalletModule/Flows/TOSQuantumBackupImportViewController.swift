@@ -156,7 +156,7 @@ final class TOSQuantumBackupImportViewController: UIViewController, UIDocumentPi
                 profile = selected; namespace = approvedNamespace; busy = false; operation = nil; render()
                 let roles = [preview.containsPrimary ? "primary key" : nil, preview.containsRescue ? "rescue key" : nil].compactMap { $0 }.joined(separator: ", ")
                 let alert = UIAlertController(title: "Review Recovery Wallet",
-                    message: "Original address:\n\(preview.address)\n\nThis backup contains: \(roles).\n\nPayments remain locked during recovery. Keep your original backup.", preferredStyle: .alert)
+                    message: "\(preview.suite.walletTitle)\nOriginal address:\n\(preview.address)\n\nThis backup contains: \(roles).\n\nPayments remain locked during recovery. Keep your original backup.", preferredStyle: .alert)
                 alert.addAction(UIAlertAction(title: "Import Recovery Wallet", style: .default) { [weak self] _ in self?.importReviewed(token: token) })
                 alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
                     self?.password.text = nil; self?.profile = nil; self?.namespace = nil; self?.render()

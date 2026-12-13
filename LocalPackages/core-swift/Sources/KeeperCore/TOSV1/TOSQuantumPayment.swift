@@ -101,12 +101,18 @@ public struct TOSQuantumPaymentIntent: Codable, Equatable {
 
     internal func requireBound(request: Cell, role: TOSQuantumRole) throws {
         let payload = try Builder().store(uint: 0x45584543, bits: 32).store(ref: actions()).endCell()
-        guard role == .primary, request.refs.count == 1, request.refs[0].hash() == payload.hash() else {
+        guard request.refs.count == 1, request.refs[0].hash() == payload.hash() else {
             throw TOSPQError.keyBinding
         }
         let s = try request.beginParse()
         guard s.remainingBits == 1019 else { throw TOSPQError.keyBinding }
-        try s.skip(1011)
+        let domain = try s.loadUint(bits: 32)
+        guard (0x51535031...0x51535033).contains(domain), role == .primary || domain != 0x51535031 else {
+            throw TOSPQError.keyBinding
+        }
+        try s.skip(32 + 256 + 267 + 256) // global ID, namespace, wallet address and authority hash
+        guard try s.loadUint(bits: 8) == UInt64(role.rawValue) else { throw TOSPQError.keyBinding }
+        try s.skip(64 + 64 + 32) // epoch, role nonce and deadline
         guard try s.loadUint(bits: 8) == 0 else { throw TOSPQError.keyBinding }
     }
 
@@ -149,7 +155,7 @@ public struct TOSQuantumPaymentIntent: Codable, Equatable {
 /// A proof-bound unsigned payment, for the dedicated confirmation flow. The
 /// balance here is not spendable-after-fees and this type does not approve fees.
 public struct TOSQuantumPreparedPayment {
-    public enum Error: Swift.Error { case insufficientValue, insufficientTokenBalance, frozenAccount, expired }
+    public enum Error: Swift.Error { case insufficientValue, insufficientTokenBalance, frozenAccount, expired, unsupportedSimulator }
     public let intent: TOSQuantumPaymentIntent
     public let identity: TOSQuantumSelfPayIdentity
     public let profile: TOSQuantumNetworkProfile
@@ -170,18 +176,30 @@ public struct TOSQuantumPreparedPayment {
     }
 
     internal init(observation: TOSQuantumAccountReader.Observation, intent: TOSQuantumPaymentIntent,
-                  now: Int64, ttl: UInt32, tokenObservation: TOSQuantumAccountReader.TokenObservation? = nil) throws {
+                  now: Int64, ttl: UInt32, tokenObservation: TOSQuantumAccountReader.TokenObservation? = nil,
+                  role: TOSQuantumRole = .primary) throws {
+        try self.init(boundObservation: observation, intent: intent, now: now, ttl: ttl,
+                      tokenObservation: tokenObservation, role: role)
+        try TOSQuantumSelfPayFeeReserve.check(observation, request: request, deployment: requiresDeployment,
+                                              intent: intent, deadline: expiresAt)
+    }
+
+    private init(boundObservation observation: TOSQuantumAccountReader.Observation, intent: TOSQuantumPaymentIntent,
+                 now: Int64, ttl: UInt32, tokenObservation: TOSQuantumAccountReader.TokenObservation?,
+                 role: TOSQuantumRole) throws {
         guard now > 0, now <= Int64(UInt32.max), (1...3600).contains(ttl) else { throw TOSPQError.invalidInput }
+        guard role == .primary || observation.identity.wallet.initialAuthority.suite != .mlDSA44 else { throw TOSPQError.invalidInput }
         try observation.requireFresh(now: now)
+        try TOSQuantumSelfPayGas.requirePayment(observation, role: role, now: now)
         let network = try TOSQuantumSelfPayNetwork(proof: observation.network,
             expectedGlobalID: observation.profile.globalID, now: now, maximumAge: TOSQuantumAccountReader.maximumAge)
-        try network.requireSameCheckpoint(observation.proof, now: now)
+        try network.requireSameCheckpoint(observation.proof, now: now, suite: observation.identity.wallet.initialAuthority.suite)
         try observation.identity.requireNetwork(globalID: network.globalID, namespace: network.namespace)
         let state: TOSQuantumSelfPayState
         switch observation.snapshot.status {
         case .active(let current): state = current; requiresDeployment = false
         case .absent, .uninitialized:
-            state = try TOSQuantumSelfPayState.parse(observation.identity.wallet.initialData)
+            state = try TOSQuantumSelfPayState.parse(observation.identity.wallet.initialData, suite: observation.identity.wallet.initialAuthority.suite)
             requiresDeployment = true
         case .frozen: throw Error.frozenAccount
         }
@@ -206,8 +224,10 @@ public struct TOSQuantumPreparedPayment {
         guard UInt64(time) + UInt64(ttl) <= UInt64(UInt32.max) else { throw TOSPQError.invalidInput }
         let deadline = time + ttl
         let policy = try TOSRPCOrdinaryBOC.decode(observation.network.provenConfigParam(48).base64EncodedString())
-        request = try TOSQuantumSelfPayRequest(wallet: observation.identity.address, state: state, role: .primary,
+        request = try TOSQuantumSelfPayRequest(wallet: observation.identity.address, state: state, role: role,
             validUntil: deadline, action: .execute(intent.actions()), provenTime: time, primaryPolicy: policy)
+        guard TOSQuantumProofBridge.supportsSelfPaySimulation(globalVersion: network.protocolVersion,
+            walletVersion: UInt32(state.authority.suite.contractVersion)) else { throw Error.unsupportedSimulator }
         self.observation = observation; self.network = network
         self.intent = intent; identity = observation.identity; profile = observation.profile
         observedBalance = observation.snapshot.balance; expiresAt = deadline
@@ -227,14 +247,15 @@ public struct TOSQuantumPreparedPayment {
         let time = max(UInt32(now), max(try observation.network.masterchainTime(),
             try observation.proof.provenAccountTime(expectedAddress: entry.identity.address.toRaw())))
         guard deadline > time else { throw Error.expired }
-        try self.init(observation: observation, intent: intent, now: now, ttl: deadline - time, tokenObservation: tokenObservation)
+        try self.init(boundObservation: observation, intent: intent, now: now, ttl: deadline - time, tokenObservation: tokenObservation, role: entry.role)
         guard request.digest == entry.requestHash,
               requiresDeployment == entry.deploy else { throw TOSPQError.keyBinding }
     }
 
     public func requireFresh(now: Int64) throws {
         try observation.requireFresh(now: now)
-        try network.requireSameCheckpoint(observation.proof, now: now)
+        try network.requireSameCheckpoint(observation.proof, now: now, suite: observation.identity.wallet.initialAuthority.suite)
+        try TOSQuantumSelfPayGas.requirePayment(observation, role: request.role, now: now)
         try tokenObservation?.requireFresh(now: now)
         guard now > 0, now < Int64(expiresAt) else { throw Error.expired }
     }
@@ -251,17 +272,18 @@ public final class TOSQuantumPaymentService {
     }
     /// No key access, reservation or broadcast happens during preview. A later
     /// confirmation must validate fees and recheck this capability's freshness.
-    public func prepare(wallet: Wallet, intent: TOSQuantumPaymentIntent, ttl: UInt32 = 120) async throws -> TOSQuantumPreparedPayment {
+    public func prepare(wallet: Wallet, intent: TOSQuantumPaymentIntent, ttl: UInt32 = 120,
+                        role: TOSQuantumRole = .primary) async throws -> TOSQuantumPreparedPayment {
         guard (1...3600).contains(ttl) else { throw TOSPQError.invalidInput }
         guard case .Quantum(let identity) = wallet.identity.kind,
               wallet.identity.networkGlobalId == identity.wallet.initialAuthority.globalID else { throw TOSPQError.keyBinding }
-        let observation = try await reader.observe(wallet: wallet, configIndices: [8, 19, 48])
+        let observation = try await reader.observe(wallet: wallet, configIndices: TOSQuantumSelfPayFeeReserve.indices(for: intent))
         try Task.checkCancellation()
         let tokenObservation = try intent.tokenTransfer.map {
             try reader.observeToken(owner: observation, master: $0.master, wallet: $0.wallet)
         }
         try Task.checkCancellation()
         return try TOSQuantumPreparedPayment(observation: observation, intent: intent, now: now(), ttl: ttl,
-            tokenObservation: tokenObservation)
+            tokenObservation: tokenObservation, role: role)
     }
 }

@@ -18,6 +18,7 @@ public final class CreateWalletCoordinator: RouterCoordinator<ViewControllerRout
     private let analyticsProvider: AnalyticsProvider
     private var isManagingRecovery = false
     private var activeCreationID: UUID?
+    private var selectedCreationSuite: TOSQuantumPrimarySuite = .mlDSA44
     private var selectedCreationProfile: TOSQuantumNetworkProfile?
     private let storesAssembly: StoresAssembly
     private let customizeWalletModule: () -> MVVMModule<UIViewController, CustomizeWalletModuleOutput, Void>
@@ -104,38 +105,17 @@ private extension CreateWalletCoordinator {
                 navigationRouter: navigationRouter)
             return
         }
-        let progress = UIAlertController(title: "Verifying Trusted Network",
-            message: "Checking a fresh proof against this profile before showing your recovery phrase.",
-            preferredStyle: .alert)
-        (navigationRouter?.rootViewController ?? router.rootViewController).present(progress, animated: true)
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await self.walletsUpdateAssembly.walletAddController().preflightQuantumNetwork(profile: profile)
-                await MainActor.run {
-                    progress.dismiss(animated: false) {
-                        self.presentCreationFlow(passcode: passcode, record: nil, profile: profile,
-                            navigationRouter: navigationRouter)
-                    }
-                }
-            } catch {
-                await MainActor.run {
-                    progress.dismiss(animated: false) {
-                        self.presentNetworkPreflightFailure(error, passcode: passcode, record: record,
-                            navigationRouter: navigationRouter)
-                    }
-                }
-            }
-        }
+        presentCreationFlow(passcode: passcode, record: nil, profile: profile, navigationRouter: navigationRouter)
     }
 
     func presentCreationFlow(passcode: String, record: TOSQuantumCreationRecord?,
                              profile: TOSQuantumNetworkProfile,
                              navigationRouter: NavigationControllerRouter? = nil) {
         activeCreationID = nil
+        selectedCreationSuite = record?.identity.wallet.initialAuthority.suite ?? .mlDSA44
         if record == nil, let navigationRouter {
             openBackupIntro(router: navigationRouter, animated: true, passcode: passcode,
-                phrase: TOSMnemonic.generate(), profile: profile)
+                profile: profile)
             return
         }
         let navigationController = TKNavigationController()
@@ -156,7 +136,7 @@ private extension CreateWalletCoordinator {
                             self.selectedCreationProfile = record.profile
                             self.openBackupIntro(router: childRouter, animated: false,
                                 passcode: passcode, phrase: phrase, resumeID: record.id,
-                                profile: record.profile)
+                                profile: record.profile, accountID: record.identity.wallet.walletID)
                             self.router.present(navigationController, onDismiss: { [weak coordinator = self] in
                                 if coordinator?.isManagingRecovery != true { coordinator?.didCancel?() }
                             })
@@ -172,7 +152,7 @@ private extension CreateWalletCoordinator {
             }
         } else {
             openBackupIntro(router: childRouter, animated: false, passcode: passcode,
-                phrase: TOSMnemonic.generate(), profile: profile)
+                profile: profile)
             router.present(navigationController, onDismiss: { [weak self] in
                 if self?.isManagingRecovery != true { self?.didCancel?() }
             })
@@ -379,6 +359,7 @@ private extension CreateWalletCoordinator {
             passcode: passcode,
             mnemonicWords: phrase,
             quantumProfile: selectedCreationProfile,
+            suite: selectedCreationSuite,
             setupSettings: WalletSetupSettings(backupDate: backupDate),
             onEnrollment: { [weak self] id in self?.activeCreationID = id }
         )
@@ -390,24 +371,21 @@ private extension CreateWalletCoordinator {
         router: NavigationControllerRouter,
         animated: Bool,
         passcode: String,
-        phrase: [String],
+        phrase: [String]? = nil,
         resumeID: UUID? = nil,
-        profile: TOSQuantumNetworkProfile? = nil
+        profile: TOSQuantumNetworkProfile,
+        accountID: UInt32 = 0
     ) {
-        let displayProfile = profile ?? (try? TOSQuantumNetworkProfile.effective())
-        selectedCreationProfile = displayProfile
-        let profileDetails: String
-        if let displayProfile {
-            profileDetails = "Recovery also requires this same trusted network profile. Keep these values with your recovery phrase:\nGlobal ID: \(displayProfile.globalID)\nZerostate root hash: \(displayProfile.rootHash)\nZerostate file hash: \(displayProfile.fileHash)"
-        } else {
-            profileDetails = "Trusted Quantum network profile is not configured. Configure the TOS network before creating this wallet."
+        selectedCreationProfile = profile
+        func backupDetails(_ suite: TOSQuantumPrimarySuite, _ network: TOSQuantumNetworkProfile) -> String {
+            "\(suite.walletTitle)\n\(suite.creationGuidance)\n\nKeep this wallet version, account ID and trusted network with your recovery phrase.\nAccount ID: \(accountID)\nGlobal ID: \(network.globalID)\nZerostate root hash: \(network.rootHash)\nZerostate file hash: \(network.fileHash)"
         }
         let model = OnboardingInfoView.Model(
             icon: .TKUIKit.Icons.Size128.textbook,
             title: TKLocales.Onboarding.BackupIntro.title,
             subtitle: TKLocales.Onboarding.BackupIntro.caption,
             buttonTitle: TKLocales.Actions.continueAction,
-            additionalDetails: profileDetails
+            additionalDetails: backupDetails(selectedCreationSuite, profile)
         )
         let viewController = OnboardingInfoViewController(model: model)
         viewController.isInteractivePopDisabled = true
@@ -416,16 +394,65 @@ private extension CreateWalletCoordinator {
                 self?.didCancel?()
             }
         }
-        viewController.didTapContinue = { [weak self] in
-            self?.openRecoveryPhrase(
-                router: router,
-                passcode: passcode,
-                phrase: phrase,
-                resumeID: resumeID
-            )
+        var confirmedPhrase = phrase
+        viewController.didTapContinue = { [weak self, weak viewController] in
+            guard let self, let viewController else { return }
+            if let confirmedPhrase {
+                self.openRecoveryPhrase(router: router, passcode: passcode, phrase: confirmedPhrase, resumeID: resumeID)
+                return
+            }
+            guard let network = self.selectedCreationProfile, viewController.presentedViewController == nil else { return }
+            let suite = self.selectedCreationSuite
+            let progress = UIAlertController(title: "Verifying Trusted Network",
+                message: "Checking \(suite.walletTitle) on the selected network before generating your phrase.",
+                preferredStyle: .alert)
+            viewController.present(progress, animated: true)
+            Task { @MainActor in
+                do {
+                    try await self.walletsUpdateAssembly.walletAddController().preflightQuantumNetwork(profile: network, suite: suite)
+                    progress.dismiss(animated: false) {
+                        let words = TOSMnemonic.generate()
+                        confirmedPhrase = words
+                        viewController.navigationItem.rightBarButtonItem = nil
+                        self.openRecoveryPhrase(router: router, passcode: passcode, phrase: words)
+                    }
+                } catch {
+                    progress.dismiss(animated: false) {
+                        let alert = UIAlertController(title: "TOS Network Unavailable",
+                            message: "\(suite.walletTitle) could not be verified on this network.\n\n\(error.localizedDescription)", preferredStyle: .alert)
+                        alert.addAction(UIAlertAction(title: "Configure TOS network", style: .default) { _ in
+                            TOSRPCNodeEditor.present(from: viewController) {
+                                do {
+                                    let updated = try TOSQuantumNetworkProfile.effective()
+                                    self.selectedCreationProfile = updated
+                                    viewController.customView.additionalDetailsTextView.text = backupDetails(self.selectedCreationSuite, updated)
+                                } catch {
+                                    self.selectedCreationProfile = nil
+                                    self.presentNetworkPreflightFailure(error, passcode: passcode, record: nil, navigationRouter: router)
+                                }
+                            }
+                        })
+                        alert.addAction(UIAlertAction(title: "Back", style: .cancel))
+                        viewController.present(alert, animated: true)
+                    }
+                }
+            }
         }
         viewController.navigationItem.hidesBackButton = true
-        viewController.navigationItem.rightBarButtonItem = nil
+        if resumeID == nil {
+            let actions = TOSQuantumPrimarySuite.allCases.map { suite in
+                UIAction(title: suite.walletTitle, state: suite == selectedCreationSuite ? .on : .off) {
+                    [weak self, weak viewController] _ in
+                    guard let self, self.activeCreationID == nil, let network = self.selectedCreationProfile else { return }
+                    self.selectedCreationSuite = suite
+                    viewController?.customView.additionalDetailsTextView.text =
+                        backupDetails(suite, network)
+                }
+            }
+            let item = UIBarButtonItem(title: "Algorithm", menu: UIMenu(options: .singleSelection, children: actions))
+            item.accessibilityIdentifier = "quantum.creation.algorithm"
+            viewController.navigationItem.rightBarButtonItem = item
+        }
         router.push(viewController: viewController, animated: animated)
     }
 
