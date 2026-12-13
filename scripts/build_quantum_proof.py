@@ -2,6 +2,8 @@
 """Generate the pinned source-built proof XCFramework before project builds."""
 import fcntl
 import filecmp
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -49,7 +51,7 @@ def main():
             head = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
         if head != revision:
             raise RuntimeError('Provided proof source does not match the pinned revision')
-        builds = Path(os.environ.get('TOS_PROOF_BUILD_ROOT', cache / 'build-apple')).resolve()
+        builds = Path(os.environ.get('TOS_PROOF_BUILD_ROOT', cache / 'build-apple' / revision)).resolve()
         host = Path(os.environ.get('TOS_PROOF_HOST_BUILD', builds / 'host')).resolve()
         compilers = [
             subprocess.check_output(['xcrun', '--sdk', 'macosx', '--find', name], text=True).strip()
@@ -88,6 +90,39 @@ def main():
         with tempfile.TemporaryDirectory(prefix='proof-stage-', dir=output.parent) as temporary:
             stage = Path(temporary) / output.name
             subprocess.run(['python3', str(source / 'scripts/package-embedded-proof-xcframework.py'), '--device', str(files['device']), '--sim-arm64', str(files['sim-arm64']), '--sim-x86_64', str(files['sim-x86_64']), '--output', str(stage)], check=True)
+            binaries = sorted(stage.glob('*/TOSProofVerify.framework/TOSProofVerify'))
+            if len(binaries) != 2:
+                raise RuntimeError('Expected device and simulator proof frameworks')
+            # Compile against the packaged SDK. Older SDKs implement exactly
+            # the recorded v16/V1 profile and have no capability query.
+            query = 'tos_proof_supports_self_pay_simulation'
+            slice_support = set()
+            for library in files.values():
+                exports = subprocess.check_output(['xcrun', 'nm', '-gjU', str(library)], text=True)
+                slice_support.add('_' + query in exports.splitlines())
+            if len(slice_support) != 1:
+                raise RuntimeError('Proof slices disagree on self-pay simulation capability API')
+            has_query = slice_support.pop()
+            supported = f'{query}(version, wallet)' if has_query else '(version == 16 && wallet == 1)'
+            for binary in binaries:
+                headers = binary.parent / 'Headers'
+                if (query in (headers / 'embedded.h').read_text()) != has_query:
+                    raise RuntimeError('Proof SDK header and exported simulation profile API disagree')
+                umbrella = headers / 'TOSProofVerify.h'
+                with umbrella.open('a') as header:
+                    header.write(
+                        '\nstatic inline int tos_mobile_supports_self_pay_simulation(uint32_t version, uint32_t wallet) {\n'
+                        f'    return {supported};\n'
+                        '}\n'
+                    )
+            manifest = {
+                'revision': head,
+                'sha256': {
+                    str(binary.relative_to(stage)): hashlib.sha256(binary.read_bytes()).hexdigest()
+                    for binary in binaries
+                },
+            }
+            (stage / 'PROVENANCE.json').write_text(json.dumps(manifest, indent=2) + '\n')
             relative = {p.relative_to(stage) for p in stage.rglob('*') if p.is_file()}
             old = {p.relative_to(output) for p in output.rglob('*') if p.is_file()} if output.exists() else set()
             if relative == old and all(filecmp.cmp(stage / p, output / p, shallow=False) for p in relative):

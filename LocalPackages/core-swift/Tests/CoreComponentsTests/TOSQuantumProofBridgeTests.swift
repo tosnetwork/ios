@@ -13,6 +13,41 @@ final class TOSQuantumProofBridgeTests: XCTestCase {
         XCTAssertThrowsError(try TOSQuantumProofBridge.transactionLogicalTime(NSNumber(value: 1.0)))
     }
 
+    func testPinnedSimulationProfiles() {
+        for version: UInt32 in [15, 16, 17, 18, .max] {
+            for wallet: UInt32 in [0, 1, 2, 3, .max] {
+                XCTAssertEqual(TOSQuantumProofBridge.supportsSelfPaySimulation(globalVersion: version, walletVersion: wallet),
+                               (version == 16 && wallet == 1) || (version == 17 && (1...3).contains(wallet)), "protocol \(version), wallet \(wallet)")
+            }
+        }
+    }
+
+    func testCommitteeRotations() throws {
+        let root = try XCTUnwrap(Bundle.module.url(forResource: "quantum-proof", withExtension: nil))
+        for committee in ["44", "65", "87", "44-65", "44-87", "65-87", "44-65-87"] {
+            let directory = root.appendingPathComponent("committees/" + committee)
+            func bytes(_ name: String) throws -> Data { try Data(contentsOf: directory.appendingPathComponent(name)) }
+            let anchor = try bytes("anchor.json")
+            let request = try bytes("request.json")
+            let chain = try bytes("material/chain-0000.tl")
+            func verify(_ proof: Data) throws -> Data {
+                try TOSQuantumProofBridge.verify(anchor: anchor, request: request, state: Data(), now: 1791200932,
+                    material: [.init(kind: 2, bytes: proof)]).verified
+            }
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: verify(chain)) as? [String: Any])
+            XCTAssertEqual(json["status"] as? String, "verified", committee)
+            let requestJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: request) as? [String: Any])
+            let expected = try XCTUnwrap(requestJSON["target"] as? [String: Any])
+            let target = try XCTUnwrap(json["target"] as? [String: Any])
+            for field in ["root_hash", "file_hash"] {
+                XCTAssertEqual(try XCTUnwrap(target[field] as? String), try XCTUnwrap(expected[field] as? String), committee)
+            }
+            var corrupted = chain
+            corrupted[corrupted.count - 32] ^= 1
+            XCTAssertThrowsError(try verify(corrupted), committee)
+        }
+    }
+
     func testRealHistoricalProofAndMissingMaterialRefusal() throws {
         let root = try XCTUnwrap(Bundle.module.url(forResource: "quantum-proof", withExtension: nil))
         func bytes(_ path: String) throws -> Data { try Data(contentsOf: root.appendingPathComponent(path)) }
