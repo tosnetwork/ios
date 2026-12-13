@@ -234,12 +234,16 @@ final class TOSQuantumPaymentViewController: UIViewController {
                 record(error)
                 guard requestID == id else { return }
                 quote = nil; prepared = nil; retirementReview = nil; authenticated = false; emptyJournal = false
-                status.text = "Unable to complete this action. Any saved authorization is retained. Reload or verify its result."
+                if case TOSQuantumPreparedPayment.Error.expired = error {
+                    status.text = "This payment review expired. Reload the saved payment to check its status before reviewing again."
+                } else {
+                    status.text = "Unable to complete this action. Any saved authorization is retained. Reload or verify its result."
+                }
             }
         }
     }
     private func record(_ error: Swift.Error) {
-        var info: [String: String] = ["type": String(describing: type(of: error)), "code": String((error as NSError).code)]
+        var info: [String: String] = ["type": String(reflecting: type(of: error)), "code": String((error as NSError).code)]
         if case TOSPQError.keychain(let status) = error { info["keychainStatus"] = String(status) }
         // Never log the request, signature, protected record, or secret material.
         Log.e("Quantum payment action failed", extraInfo: info)
@@ -414,6 +418,20 @@ final class TOSQuantumPaymentViewController: UIViewController {
         run("Authenticate to sign and estimate locally…") { [self] in
             let approved = await authenticate(); try Task.checkCancellation()
             guard approved else { status.text = "Authentication cancelled. Nothing was signed or sent."; return }
+            guard Date().timeIntervalSince1970 < Double(prepared.expiresAt) else {
+                // Authentication can outlive the unsigned review. A concurrent
+                // journal entry still takes precedence over editing this intent.
+                let saved = try await coordinator.pending(wallet: wallet)
+                try Task.checkCancellation()
+                guard saved == nil else { throw TOSQuantumPreparedPayment.Error.expired }
+                self.prepared = nil
+                quote = nil
+                authenticated = false
+                details.text = nil
+                emptyJournal = true
+                status.text = "This payment review expired. Review the recipient and amount again before signing."
+                return
+            }
             authenticated = true
             let value = try await coordinator.authorizeAndEstimate(prepared)
             try Task.checkCancellation(); let saved = try await coordinator.pending(wallet: wallet)
