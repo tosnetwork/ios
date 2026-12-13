@@ -1342,14 +1342,6 @@ final class TOSWalletUITests: XCTestCase {
         let entry = app.staticTexts["Recovery controls"]
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
         entry.tap()
-        let original = app.buttons["quantum.controls.original"]
-        XCTAssertTrue(original.waitForExistence(timeout: 10))
-        original.tap()
-        let choice = app.alerts["Recover original wallet keys"]
-        XCTAssertTrue(choice.buttons["Keep payments RESCUE-only"].exists)
-        XCTAssertTrue(choice.buttons["Enable PRIMARY payments"].exists)
-        choice.buttons["Cancel"].tap()
-
         for action in ["required", "lock", "ready"] {
             app.buttons["quantum.controls." + action].tap()
             let status = app.staticTexts["quantum.controls.status"]
@@ -1359,6 +1351,13 @@ final class TOSWalletUITests: XCTestCase {
             XCTAssertFalse(app.buttons["quantum.controls.sign"].exists)
             XCTAssertFalse(app.buttons["quantum.controls.confirm"].exists)
         }
+        let original = app.buttons["quantum.controls.original"]
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        original.tap()
+        let choice = app.alerts["Recover original wallet keys"]
+        XCTAssertTrue(choice.buttons["Keep payments RESCUE-only"].exists)
+        XCTAssertTrue(choice.buttons["Enable PRIMARY payments"].exists)
+        choice.buttons["Cancel"].tap()
     }
 
     func testQuantumV3MnemonicRestoreRetainsCreatedAddress() throws {

@@ -11,7 +11,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
     private let coordinator: TOSQuantumPaymentCoordinator
     private let authenticate: @MainActor () async -> Bool
     private let stack = UIStackView()
-    private let status = UILabel()
+    private var statusText: String?
     private var prepared: TOSQuantumPreparedControl?
     private var quote: TOSQuantumControlQuote?
     private var operation: Task<Void, Never>?
@@ -48,10 +48,6 @@ final class QuantumRecoveryControlsViewController: UIViewController {
             stack.centerXAnchor.constraint(equalTo: scroll.frameLayoutGuide.centerXAnchor),
             stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
-        status.numberOfLines = 0
-        status.font = .preferredFont(forTextStyle: .body)
-        status.adjustsFontForContentSizeCategory = true
-        status.accessibilityIdentifier = "quantum.controls.status"
         NotificationCenter.default.addObserver(self, selector: #selector(invalidateReview),
             name: UIApplication.didEnterBackgroundNotification, object: nil)
         render()
@@ -68,7 +64,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
         if presentedViewController is UIAlertController { presentedViewController?.dismiss(animated: false) }
         prepared = nil
         quote = nil
-        status.text = "Review a new request or check the last control outcome."
+        statusText = "Review a new request or check the last control outcome."
         render()
     }
 
@@ -93,12 +89,14 @@ final class QuantumRecoveryControlsViewController: UIViewController {
             button("Review saved signed control", "resume") { [weak self] in self?.resumeSigned() }
             button("Check last control outcome", "verify") { [weak self] in self?.verify() }
         }
-        status.isHidden = status.text?.isEmpty != false
-        stack.addArrangedSubview(status)
+        if let statusText {
+            addText(statusText, identifier: "quantum.controls.status")
+        }
     }
 
-    private func addText(_ text: String) {
+    private func addText(_ text: String, identifier: String? = nil) {
         let label = UILabel()
+        label.accessibilityIdentifier = identifier
         label.text = text
         label.numberOfLines = 0
         label.font = .preferredFont(forTextStyle: .body)
@@ -119,7 +117,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
 
     private func runControlOperation(_ progress: String, body: @escaping @MainActor () async throws -> Void) {
         guard operation == nil else { return }
-        status.text = progress
+        statusText = progress
         operation = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -128,7 +126,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
                 guard !Task.isCancelled else { return }
                 prepared = nil
                 quote = nil
-                status.text = "Recovery control unavailable. \(error.localizedDescription)"
+                statusText = "Recovery control unavailable. \(error.localizedDescription)"
             }
             guard !Task.isCancelled else { return }
             operation = nil
@@ -142,7 +140,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
             let result = try await coordinator.prepareControl(wallet: wallet, action: action)
             try Task.checkCancellation()
             prepared = result
-            status.text = nil
+            statusText = nil
         }
     }
 
@@ -171,11 +169,11 @@ final class QuantumRecoveryControlsViewController: UIViewController {
             try Task.checkCancellation()
             guard result.currentAuthority.hash == current.hash else { throw TOSPQError.keyBinding }
             guard next.hash != current.hash else {
-                status.text = "This authority and payment policy are already installed."
+                statusText = "This authority and payment policy are already installed."
                 return
             }
             prepared = result
-            status.text = nil
+            statusText = nil
         }
     }
 
@@ -184,7 +182,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
         runControlOperation("Waiting for authentication…") { [self] in
             guard await authenticate() else {
                 try Task.checkCancellation()
-                status.text = "Authentication cancelled."
+                statusText = "Authentication cancelled."
                 return
             }
             try Task.checkCancellation()
@@ -197,7 +195,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
             }
             self.prepared = signed.control
             quote = signed
-            status.text = "The RESCUE request is signed. Review the fee before submitting."
+            statusText = "The RESCUE request is signed. Review the fee before submitting."
         }
     }
 
@@ -205,7 +203,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
         runControlOperation("Checking the saved signed control…") { [self] in
             guard await authenticate() else {
                 try Task.checkCancellation()
-                status.text = "Authentication cancelled."
+                statusText = "Authentication cancelled."
                 return
             }
             try Task.checkCancellation()
@@ -215,7 +213,7 @@ final class QuantumRecoveryControlsViewController: UIViewController {
             guard signed.control.identity == identity else { throw TOSPQError.keyBinding }
             prepared = signed.control
             quote = signed
-            status.text = "Review the saved RESCUE request and its refreshed fee."
+            statusText = "Review the saved RESCUE request and its refreshed fee."
         }
     }
 
@@ -236,10 +234,10 @@ final class QuantumRecoveryControlsViewController: UIViewController {
                 do {
                     try await self.coordinator.submit(quote)
                     try Task.checkCancellation()
-                    self.status.text = "Submitted. Check the outcome to verify the authority change."
+                    self.statusText = "Submitted. Check the outcome to verify the authority change."
                 } catch {
                     try Task.checkCancellation()
-                    self.status.text = "Submission could not be confirmed. Check the outcome before taking another action. \(error.localizedDescription)"
+                    self.statusText = "Submission could not be confirmed. Check the outcome before taking another action. \(error.localizedDescription)"
                 }
             }
         })
@@ -252,11 +250,11 @@ final class QuantumRecoveryControlsViewController: UIViewController {
             try Task.checkCancellation()
             switch outcome {
             case .unverified:
-                status.text = "Control outcome is unverified."
+                statusText = "Control outcome is unverified."
             case .includedWithoutExpectedState(let transactionHash):
-                status.text = "Transaction included. The expected authority change was not verified.\n\(Self.hex(transactionHash))"
+                statusText = "Transaction included. The expected authority change was not verified.\n\(Self.hex(transactionHash))"
             case .confirmed(let transactionHash):
-                status.text = "Control transaction and expected wallet state verified.\n\(Self.hex(transactionHash))"
+                statusText = "Control transaction and expected wallet state verified.\n\(Self.hex(transactionHash))"
             }
         }
     }
