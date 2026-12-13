@@ -86,6 +86,20 @@ private extension SettingsCoordinator {
             self?.openLegal()
         }
 
+        configurator.didTapRecoveryControls = { [weak self] wallet in
+            guard let self else { return }
+            do {
+                let screen = try QuantumRecoveryControlsViewController(wallet: wallet) { [weak self] in
+                    await self?.getPasscode() != nil
+                }
+                screen.setupBackButton()
+                self.router.push(viewController: screen)
+            } catch {
+                self.presentAlertController(title: "Recovery controls unavailable", message: error.localizedDescription,
+                    actions: [UIAlertAction(title: "OK", style: .default)])
+            }
+        }
+
         configurator.didTapBackup = { [weak self] wallet in
             self?.openBackup(wallet: wallet)
         }

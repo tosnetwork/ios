@@ -12,6 +12,7 @@ final class SettingsListRootConfigurator: SettingsListConfigurator {
     var didTapCurrencySettings: (() -> Void)?
     var didTapSecuritySettings: (() -> Void)?
     var didTapLegal: (() -> Void)?
+    var didTapRecoveryControls: ((Wallet) -> Void)?
     var didTapBackup: ((Wallet) -> Void)?
     var didOpenURL: ((URL) -> Void)?
     var didShowAlert: ((
@@ -185,6 +186,15 @@ final class SettingsListRootConfigurator: SettingsListConfigurator {
         var items = [SettingsListItemsSectionItem]()
         if let backupItem = createBackupItem() {
             items.append(.listItem(backupItem))
+        }
+        if case .Quantum = wallet.identity.kind {
+            let cell = TKListItemCell.Configuration(listItemContentViewConfiguration: .init(
+                textContentViewConfiguration: .init(titleViewConfiguration: .init(title: "Recovery controls"))))
+            items.append(.listItem(SettingsListItem(id: "quantum.recovery.controls", cellConfiguration: cell,
+                accessory: .chevron, onSelection: { [weak self] _ in
+                    guard let self else { return }
+                    self.didTapRecoveryControls?(self.wallet)
+                })))
         }
         if TOSV1Scope.allowsSecuritySettings, let securityItem = createSecurityItem() {
             items.append(.listItem(securityItem))
